@@ -37,7 +37,7 @@ Built around a low-cost, modular architecture, Traco is designed to make daily m
 
 ## Interface
 
-<p align="center"><img src="docs/assets/traco-interface.svg" alt="Illustrative Traco desktop and mobile dashboard: sidebar, balance card, quick actions, debts, monthly overview and floating navigation" width="100%"></p>
+<p align="center"><img src="traco-interface.svg" alt="Illustrative Traco desktop and mobile dashboard: sidebar, balance card, quick actions, debts, monthly overview and floating navigation" width="100%"></p>
 <p align="center"><sub>Illustrative UI reconstruction from the repository's current layout and design tokens. All amounts and transactions are fictional; not an authenticated live screenshot.</sub></p>
 
 The design uses a soft gray canvas, white rounded surfaces, a graphite balance card and restrained semantic accents. On smaller screens, quick actions and a floating navigation pill keep everyday tasks within reach. Desktop users get a persistent sidebar and a wider dashboard.
@@ -82,7 +82,7 @@ The design uses a soft gray canvas, white rounded surfaces, a graphite balance c
 
 ### Google Pay PDF import
 
-<p align="center"><img src="docs/assets/traco-import.svg" alt="Illustrative five-step Google Pay PDF import workflow" width="100%"></p>
+<p align="center"><img src="traco-import.svg" alt="Illustrative five-step Google Pay PDF import workflow" width="100%"></p>
 <p align="center"><sub>Illustrative workflow with sample transaction data.</sub></p>
 
 1. Select a digital Google Pay PDF statement (up to 15 MB and 250 pages).
