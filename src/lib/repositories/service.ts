@@ -52,11 +52,176 @@ export class DomainValidationError extends Error {
   }
 }
 
+export class IdentityConflictError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "IdentityConflictError";
+  }
+}
+
 export class TracoService {
   constructor(private readonly repo: TracoRepository) {}
 
   async getSnapshot(): Promise<DatabaseSnapshot> {
     return this.repo.getSnapshot();
+  }
+
+  /**
+   * Resolves or safely migrates an authenticated Clerk identity to an existing
+   * Traco internal user record without modifying financial records, wallet balances,
+   * onboarding state, default categories, or existing Google OAuth subjects.
+   */
+  async ensureClerkUserIdentity(identity: {
+    clerk_user_id: string;
+    email: string;
+    display_name: string;
+    google_subject: string;
+  }): Promise<UserRecord> {
+    const normalizedEmail = identity.email.trim().toLowerCase();
+    const clerkUserId = identity.clerk_user_id.trim();
+    const snapshot = await this.repo.getSnapshot();
+
+    const isRealClerkId = Boolean(clerkUserId && !clerkUserId.startsWith("dev_"));
+
+    if (isRealClerkId) {
+      const mappedSetting = snapshot.settings.find(
+        (s) => s.setting_key === "clerk_user_id" && s.setting_value === clerkUserId
+      );
+      if (mappedSetting) {
+        const mappedUser = snapshot.users.find(
+          (u) => u.user_id === mappedSetting.user_id
+        );
+        if (!mappedUser) {
+          throw new IdentityConflictError(
+            "Clerk identity mapping references a missing user record."
+          );
+        }
+        if (mappedUser.email.trim().toLowerCase() !== normalizedEmail) {
+          throw new IdentityConflictError(
+            "Clerk user ID is mapped to a different authorized email."
+          );
+        }
+        return mappedUser;
+      }
+    }
+
+    const emailMatches = snapshot.users.filter(
+      (u) => u.email.trim().toLowerCase() === normalizedEmail
+    );
+    if (emailMatches.length > 1) {
+      throw new IdentityConflictError(
+        "Multiple user records match this email; ambiguous identity rejected."
+      );
+    }
+
+    const existing =
+      emailMatches[0] ??
+      (identity.google_subject
+        ? snapshot.users.find((u) => u.google_subject === identity.google_subject)
+        : undefined);
+
+    if (existing) {
+      if (existing.email.trim().toLowerCase() !== normalizedEmail) {
+        throw new IdentityConflictError(
+          "Matched user email conflicts with authenticated identity."
+        );
+      }
+      if (
+        existing.google_subject &&
+        identity.google_subject &&
+        existing.google_subject !== identity.google_subject
+      ) {
+        throw new IdentityConflictError(
+          "Existing Google subject identifier conflicts with authenticated account."
+        );
+      }
+
+      if (isRealClerkId) {
+        const existingClerkMapping = snapshot.settings.find(
+          (s) =>
+            s.user_id === existing.user_id && s.setting_key === "clerk_user_id"
+        );
+        if (existingClerkMapping && existingClerkMapping.setting_value !== clerkUserId) {
+          throw new IdentityConflictError(
+            "This Traco user is already linked to a different Clerk identity."
+          );
+        }
+        if (!existingClerkMapping) {
+          const now = nowUtcIso();
+          await this.repo.commitMutation({
+            operation_id: `clerk_map_${existing.user_id}_${clerkUserId}`,
+            user_id: existing.user_id,
+            action: "clerk_identity_link",
+            resource_type: "User",
+            resource_id: existing.user_id,
+            appends: {
+              settings: [
+                {
+                  user_id: existing.user_id,
+                  setting_key: "clerk_user_id",
+                  setting_value: clerkUserId,
+                  updated_at: now,
+                },
+                {
+                  user_id: existing.user_id,
+                  setting_key: "clerk_identity_mapping_version",
+                  setting_value: "1.0.0",
+                  updated_at: now,
+                },
+              ],
+            },
+          });
+        }
+      }
+
+      return existing;
+    }
+
+    const userId = randomUUID();
+    const now = nowUtcIso();
+    const user: UserRecord = {
+      user_id: userId,
+      google_subject: identity.google_subject || "",
+      email: normalizedEmail,
+      display_name:
+        identity.display_name || normalizedEmail.split("@")[0] || "Traco User",
+      currency: "INR",
+      timezone: "Asia/Kolkata",
+      created_at: now,
+      status: "active",
+    };
+    const defaultCategories = buildDefaultCategoriesForUser(userId);
+    const bootstrapSettings = isRealClerkId
+      ? [
+          {
+            user_id: userId,
+            setting_key: "clerk_user_id",
+            setting_value: clerkUserId,
+            updated_at: now,
+          },
+          {
+            user_id: userId,
+            setting_key: "clerk_identity_mapping_version",
+            setting_value: "1.0.0",
+            updated_at: now,
+          },
+        ]
+      : [];
+
+    await this.repo.commitMutation({
+      operation_id: `bootstrap_${userId}`,
+      user_id: userId,
+      action: "user_bootstrap",
+      resource_type: "User",
+      resource_id: userId,
+      appends: {
+        users: [user],
+        categories: defaultCategories,
+        ...(bootstrapSettings.length > 0 ? { settings: bootstrapSettings } : {}),
+      },
+    });
+
+    return user;
   }
 
   /**
@@ -68,43 +233,12 @@ export class TracoService {
     email: string;
     display_name: string;
   }): Promise<UserRecord> {
-    const snapshot = await this.repo.getSnapshot();
-    const existing = snapshot.users.find(
-      (u) =>
-        u.email.toLowerCase() === identity.email.toLowerCase() ||
-        (identity.google_subject && u.google_subject === identity.google_subject)
-    );
-    if (existing) {
-      return existing;
-    }
-
-    const userId = randomUUID();
-    const now = nowUtcIso();
-    const user: UserRecord = {
-      user_id: userId,
+    return this.ensureClerkUserIdentity({
+      clerk_user_id: "",
+      email: identity.email,
+      display_name: identity.display_name,
       google_subject: identity.google_subject,
-      email: identity.email.toLowerCase(),
-      display_name: identity.display_name || identity.email.split("@")[0] || "Traco User",
-      currency: "INR",
-      timezone: "Asia/Kolkata",
-      created_at: now,
-      status: "active",
-    };
-    const defaultCategories = buildDefaultCategoriesForUser(userId);
-
-    await this.repo.commitMutation({
-      operation_id: `bootstrap_${userId}`,
-      user_id: userId,
-      action: "user_bootstrap",
-      resource_type: "User",
-      resource_id: userId,
-      appends: {
-        users: [user],
-        categories: defaultCategories,
-      },
     });
-
-    return user;
   }
 
   async completeOnboarding(

@@ -1,6 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { ZodError } from "zod";
-import { ForbiddenAccountError, UnauthorizedError } from "@/lib/security/errors";
+import {
+  AppsScriptGatewayError,
+  DatabaseConnectivityError,
+  ForbiddenAccountError,
+  MissingConfigurationError,
+  UnauthorizedError,
+  UserInitializationError,
+} from "@/lib/security/errors";
 import { SheetsQuotaError } from "@/lib/google-sheets/client";
 import {
   DomainConflictError,
@@ -50,10 +57,21 @@ export function enforceApiRateLimit(req: NextRequest, scopeKey: string): void {
 
 export function handleApiError(err: unknown): NextResponse {
   if (err instanceof UnauthorizedError) {
-    return privateJson({ error: err.message }, 401);
+    return privateJson({ error: err.message, code: err.code }, 401);
   }
   if (err instanceof ForbiddenAccountError) {
-    return privateJson({ error: err.message }, 403);
+    return privateJson(
+      { error: err.message, code: err.code, reason: err.reason },
+      403
+    );
+  }
+  if (
+    err instanceof MissingConfigurationError ||
+    err instanceof DatabaseConnectivityError ||
+    err instanceof AppsScriptGatewayError ||
+    err instanceof UserInitializationError
+  ) {
+    return privateJson({ error: err.message, code: err.code }, 503);
   }
   if (err instanceof RateLimitExceededError) {
     return privateJson({ error: err.message }, 429);

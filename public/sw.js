@@ -1,6 +1,8 @@
-const CACHE_NAME = "traco-static-v4";
-const PUBLIC_ASSETS = [
-  "/",
+const CACHE_NAME = "traco-static-v5";
+
+// Explicit allowlist of static, non-session public assets safe for precaching.
+// Never precache session-dependent HTML (including "/") or authentication routes.
+const STATIC_ASSET_ALLOWLIST = [
   "/offline",
   "/manifest.webmanifest",
   "/favicon.ico",
@@ -14,12 +16,47 @@ const PUBLIC_ASSETS = [
   "/icons/icon-192.png",
   "/icons/icon-512.png",
   "/icons/maskable-192.png",
-  "/icons/maskable-512.png"
+  "/icons/maskable-512.png",
 ];
+
+const STATIC_CACHEABLE_PREFIXES = [
+  "/_next/static/",
+  "/icons/",
+  "/brand/",
+];
+
+const STATIC_CACHEABLE_EXACT = new Set([
+  "/favicon.ico",
+  "/manifest.webmanifest",
+  "/pdf.worker.min.mjs",
+]);
+
+const PROTECTED_OR_AUTH_PREFIXES = [
+  "/api/",
+  "/__clerk",
+  "/login",
+  "/sign-up",
+  "/sso-callback",
+  "/onboarding",
+  "/dashboard",
+  "/transactions",
+  "/wallets",
+  "/people",
+  "/import",
+  "/insights",
+  "/budgets",
+  "/settings",
+];
+
+function isProtectedOrAuthPath(pathname) {
+  return PROTECTED_OR_AUTH_PREFIXES.some(
+    (prefix) => pathname === prefix || pathname.startsWith(prefix)
+  );
+}
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(PUBLIC_ASSETS))
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(STATIC_ASSET_ALLOWLIST))
   );
   self.skipWaiting();
 });
@@ -42,21 +79,8 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  // Never cache private financial API responses, auth endpoints, or dynamic app routes
-  if (
-    url.pathname.startsWith("/api/") ||
-    url.pathname === "/login" ||
-    url.pathname.startsWith("/login/") ||
-    url.pathname === "/onboarding" ||
-    url.pathname.startsWith("/dashboard") ||
-    url.pathname.startsWith("/transactions") ||
-    url.pathname.startsWith("/wallets") ||
-    url.pathname.startsWith("/people") ||
-    url.pathname.startsWith("/import") ||
-    url.pathname.startsWith("/insights") ||
-    url.pathname.startsWith("/budgets") ||
-    url.pathname.startsWith("/settings")
-  ) {
+  // Never cache Clerk, auth routes, API endpoints, or session-protected app routes
+  if (isProtectedOrAuthPath(url.pathname) || url.pathname === "/") {
     if (req.mode === "navigate") {
       event.respondWith(
         fetch(req, { cache: "no-store" }).catch(() => caches.match("/offline"))
@@ -65,34 +89,31 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Navigation requests: network-first with offline fallback
+  // Other navigations (e.g. /offline): network-first without caching HTML
   if (req.mode === "navigate") {
     event.respondWith(
-      fetch(req).catch(() => caches.match("/offline"))
+      fetch(req, { cache: "no-store" }).catch(() => caches.match("/offline"))
     );
     return;
   }
 
-  // Static public assets: cache-first
-  if (
-    url.pathname.startsWith("/_next/static/") ||
-    url.pathname.startsWith("/icons/") ||
-    url.pathname.startsWith("/brand/") ||
-    url.pathname === "/favicon.ico" ||
-    url.pathname === "/manifest.webmanifest" ||
-    url.pathname === "/pdf.worker.min.mjs"
-  ) {
-    event.respondWith(
-      caches.match(req).then((cached) => {
-        if (cached) return cached;
-        return fetch(req).then((res) => {
-          if (res.ok) {
-            const copy = res.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(req, copy));
-          }
-          return res;
-        });
-      })
-    );
-  }
+  // Only cache explicitly allowlisted public static assets
+  const isAllowlistedStatic =
+    STATIC_CACHEABLE_PREFIXES.some((p) => url.pathname.startsWith(p)) ||
+    STATIC_CACHEABLE_EXACT.has(url.pathname);
+
+  if (!isAllowlistedStatic) return;
+
+  event.respondWith(
+    caches.match(req).then((cached) => {
+      if (cached) return cached;
+      return fetch(req).then((res) => {
+        if (res.ok) {
+          const copy = res.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(req, copy));
+        }
+        return res;
+      });
+    })
+  );
 });

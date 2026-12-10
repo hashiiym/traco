@@ -1,98 +1,82 @@
 # TRACO V1.0 Setup & Deployment Guide
 
-This guide walks through setting up TRACO locally and deploying it to production on Vercel using Google OAuth, Google Sheets (`TRACO_DATABASE`), and the Google Apps Script serialized write gateway.
+This guide walks through setting up TRACO locally and deploying it to production on Vercel using **Clerk Authentication** (with Google OAuth), **Google Sheets** (`TRACO_DATABASE`), and the **Google Apps Script** serialized write gateway.
 
 ---
 
-## 1. Required Server Environment Variables
+## 1. Required Environment Variables
 
-Copy `.env.example` to `.env.local` (for local development) and configure the same nine variables in Vercel for production. Never prefix any secret variable with `NEXT_PUBLIC_`.
+Copy `.env.example` to `.env.local` for local development and configure the production equivalents in Vercel. Never prefix `CLERK_SECRET_KEY`, `GOOGLE_PRIVATE_KEY`, or `APPS_SCRIPT_SIGNING_SECRET` with `NEXT_PUBLIC_`.
 
-| Variable | Purpose |
-|---|---|
-| `AUTH_SECRET` | Random 32+ byte secret used by Auth.js to sign/encrypt session JWT cookies (`openssl rand -base64 32`). |
-| `AUTH_GOOGLE_ID` | Google OAuth 2.0 Web Client ID. |
-| `AUTH_GOOGLE_SECRET` | Google OAuth 2.0 Web Client Secret. |
-| `ALLOWED_EMAIL` | Single authorized Google account email address permitted to access this Traco workspace. |
-| `GOOGLE_SHEET_ID` | ID of the private `TRACO_DATABASE` Google Spreadsheet (`https://docs.google.com/spreadsheets/d/<ID>/edit`). |
-| `GOOGLE_SERVICE_ACCOUNT_EMAIL` | Email of the dedicated Google Cloud service account (`...@...iam.gserviceaccount.com`). |
-| `GOOGLE_PRIVATE_KEY` | Service account PEM private key (keep `\n` escaped inside quotes in `.env`). |
-| `APPS_SCRIPT_URL` | Deployed Google Apps Script Web App `/exec` URL. |
-| `APPS_SCRIPT_SIGNING_SECRET` | Strong random shared HMAC-SHA256 secret matching `TRACO_SIGNING_SECRET` in Apps Script. |
-
----
-
-## 2. Google Cloud & Google Sheets Setup
-
-1. Create a Google Cloud project in [Google Cloud Console](https://console.cloud.google.com/).
-2. Enable the **Google Sheets API**.
-3. **Configure Google OAuth**:
-   - Open **APIs & Services → OAuth consent screen** (External, Testing mode with your email added as a Test User, or Internal).
-   - Request scopes `openid`, `email`, `profile` only.
-   - Create an **OAuth Client ID** (Application type: **Web application**).
-   - Add Authorized redirect URIs:
-     - Local: `http://localhost:3000/api/auth/callback/google`
-     - Production: `https://<your-vercel-domain>/api/auth/callback/google`
-   - Copy Client ID and Client Secret to `AUTH_GOOGLE_ID` and `AUTH_GOOGLE_SECRET`.
-4. **Create a Dedicated Service Account**:
-   - Open **IAM & Admin → Service Accounts** and create `traco-sheets-reader`.
-   - Create a JSON key and extract `client_email` (`GOOGLE_SERVICE_ACCOUNT_EMAIL`) and `private_key` (`GOOGLE_PRIVATE_KEY`).
-5. **Create `TRACO_DATABASE` Spreadsheet**:
-   - Create a new private Google Sheet named `TRACO_DATABASE`.
-   - Click **Share** and grant **Editor** access to `GOOGLE_SERVICE_ACCOUNT_EMAIL` (keep general link sharing **Restricted**).
-   - Copy the spreadsheet ID into `GOOGLE_SHEET_ID`.
+| Variable | Scope | Purpose |
+|---|---|---|
+| `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` | Public | Clerk Frontend publishable key (`pk_test_...` in dev, `pk_live_...` in production). |
+| `CLERK_SECRET_KEY` | Server-only | Clerk Backend secret key (`sk_test_...` in dev, `sk_live_...` in production). |
+| `NEXT_PUBLIC_CLERK_SIGN_IN_URL` | Public | `/login` |
+| `NEXT_PUBLIC_CLERK_SIGN_UP_URL` | Public | `/sign-up` |
+| `NEXT_PUBLIC_CLERK_SIGN_IN_FALLBACK_REDIRECT_URL` | Public | `/dashboard` |
+| `NEXT_PUBLIC_CLERK_SIGN_UP_FALLBACK_REDIRECT_URL` | Public | `/onboarding` |
+| `ALLOWED_EMAIL` | Server-only | Single authorized Google email address permitted to access this Traco workspace. |
+| `GOOGLE_SHEET_ID` | Server-only | ID of the private `TRACO_DATABASE` Google Spreadsheet. |
+| `GOOGLE_SERVICE_ACCOUNT_EMAIL` | Server-only | Email of the dedicated Google Cloud service account (`...@...iam.gserviceaccount.com`). |
+| `GOOGLE_PRIVATE_KEY` | Server-only | Service account PEM private key (keep `\n` escaped inside quotes in `.env`). |
+| `APPS_SCRIPT_URL` | Server-only | Deployed Google Apps Script Web App `/exec` URL. |
+| `APPS_SCRIPT_SIGNING_SECRET` | Server-only | Shared HMAC-SHA256 secret matching `TRACO_SIGNING_SECRET` in Apps Script. |
+| `TRACO_DEV_MODE` | Server-only | Set to `false` (strictly ignored/disabled in production and on Vercel). |
 
 ---
 
-## 3. Initialize & Validate the 14 Database Sheets
+## 2. Clerk & Google OAuth Setup
 
-Run the idempotent schema initialization script from the project root:
+### Local Development / Preview Testing (Clerk Development Instance)
+1. Create a Clerk application in the [Clerk Dashboard](https://dashboard.clerk.com/).
+2. Enable **Google** as a social SSO connection under **User & Authentication → SSO Connections**.
+3. Copy your **Development** `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` (`pk_test_...`) and `CLERK_SECRET_KEY` (`sk_test_...`) into `.env.local`.
+4. Set `ALLOWED_EMAIL` to your verified Google email address.
+
+### Production Deployment (Clerk Production Instance)
+- **Never mix development (`pk_test_`/`sk_test_`) and production (`pk_live_`/`sk_live_`) keys.**
+- Development keys work for local testing or Vercel Preview/staging, **not** as a production-ready configuration.
+- For production:
+  1. Switch your Clerk Dashboard instance to **Production**.
+  2. Configure your production **Domain** and **Google OAuth credentials** (Client ID + Client Secret in Clerk Dashboard → SSO Connections → Google, with Clerk's Authorized Redirect URI registered in Google Cloud Console).
+  3. Set the production `pk_live_...` and `sk_live_...` keys in Vercel **Production** Environment Variables.
+  4. Verify `ALLOWED_EMAIL` is set to your exact single authorized Google account.
+
+---
+
+## 3. Google Cloud & Google Sheets Setup
+
+1. Create a Google Cloud project in [Google Cloud Console](https://console.cloud.google.com/) and enable the **Google Sheets API**.
+2. Create a dedicated Service Account (`traco-sheets-reader`), generate a JSON key, and extract `client_email` (`GOOGLE_SERVICE_ACCOUNT_EMAIL`) and `private_key` (`GOOGLE_PRIVATE_KEY`).
+3. Create a private Google Spreadsheet named `TRACO_DATABASE`, share **Editor** access with `GOOGLE_SERVICE_ACCOUNT_EMAIL` (keep general link access **Restricted**), and set `GOOGLE_SHEET_ID`.
+4. **Before migrating an existing spreadsheet from Auth.js to Clerk**, back up the spreadsheet (`File → Make a copy`). Clerk identity linking uses an additive `Settings` mapping (`clerk_user_id`) and preserves your existing `Users.user_id`, `Users.google_subject`, `Wallets`, `Transactions`, `Debts`, `Categories`, and onboarding state.
+
+---
+
+## 4. Initialize & Validate the 14 Database Sheets
 
 ```bash
 npm run db:setup
 npm run db:validate
 ```
 
-This creates and verifies all 14 versioned sheets (`Users`, `Wallets`, `Transactions`, `LedgerEntries`, `Contacts`, `Debts`, `Settlements`, `Categories`, `Budgets`, `ImportBatches`, `MerchantRules`, `Reconciliations`, `AuditLogs`, `Settings`).
+Creates and validates all 14 versioned sheets (`Users`, `Wallets`, `Transactions`, `LedgerEntries`, `Contacts`, `Debts`, `Settlements`, `Categories`, `Budgets`, `ImportBatches`, `MerchantRules`, `Reconciliations`, `AuditLogs`, `Settings`).
 
 ---
 
-## 4. Deploy the Google Apps Script Write Gateway
+## 5. Deploy the Google Apps Script Write Gateway
 
-All financial mutations route exclusively through the Apps Script gateway so `LockService` serializes concurrent writes.
-
-1. Open [script.google.com](https://script.google.com/) and create a new project named `TRACO_WRITE_GATEWAY`.
-2. Enable **Show "appsscript.json" manifest file in editor** under Project Settings, and paste the contents of `apps-script/appsscript.json`.
-3. Paste the contents of `apps-script/Code.gs` into `Code.gs`.
-4. In **Project Settings → Script Properties**, add:
-   - `TRACO_SHEET_ID`: your `GOOGLE_SHEET_ID`
-   - `TRACO_SIGNING_SECRET`: a strong random hex/base64 secret matching `APPS_SCRIPT_SIGNING_SECRET`
-5. Click **Deploy → New deployment → Web app**:
-   - **Execute as**: `Me`
-   - **Who has access**: `Anyone` (requests without a valid HMAC-SHA256 signature, fresh timestamp, and unused nonce are rejected immediately)
-6. Copy the resulting Web App URL (`.../exec`) into `APPS_SCRIPT_URL`.
+1. Open [script.google.com](https://script.google.com/) and create `TRACO_WRITE_GATEWAY`.
+2. Paste `apps-script/appsscript.json` and `apps-script/Code.gs`.
+3. Set Script Properties `TRACO_SHEET_ID` and `TRACO_SIGNING_SECRET`.
+4. Deploy as Web App (**Execute as: Me**, **Who has access: Anyone**) and set `APPS_SCRIPT_URL`.
 
 ---
 
-## 5. Local Development & Connectivity Verification
+## 6. Local Verification & Vercel Deployment
 
-1. Install dependencies:
-   ```bash
-   npm install
-   ```
-2. Start the local server:
-   ```bash
-   npm run dev
-   ```
-   - When Google credentials are omitted or still set to placeholders, Traco runs in local development mode under `.traco-local/db.json`.
-   - Once real credentials are configured in `.env.local`, restart `npm run dev`, sign in with Google, and visit **Settings → Verify database connectivity** (or `GET /api/health/db` while signed in) to confirm both Google Sheets and the Apps Script gateway respond cleanly without exposing secrets.
-
----
-
-## 6. Vercel Deployment
-
-1. Push the repository to a **private** GitHub repository with secret scanning enabled.
-2. Import the repository into Vercel.
-3. Add all 9 required environment variables from Section 1 in **Vercel Project → Settings → Environment Variables** (`Production` and `Preview`). Do **not** set `TRACO_DEV_MODE`.
-4. Add `https://<your-vercel-domain>/api/auth/callback/google` to your Google OAuth Client's Authorized Redirect URIs.
-5. Trigger a production deployment, sign in with `ALLOWED_EMAIL`, complete onboarding, and run **Verify database connectivity** from `/settings`.
+1. Run `npm install` and `npm run dev`.
+2. Verify safe auth config diagnostics via `GET /api/health/auth` (`auth_provider: "clerk"`).
+3. After signing in, verify Sheets + Apps Script connectivity via `GET /api/health/db` (or **Settings → Verify database connectivity**).
+4. Push to GitHub and configure all environment variables in Vercel (`TRACO_DEV_MODE=false`), then redeploy.

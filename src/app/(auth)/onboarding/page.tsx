@@ -1,16 +1,24 @@
 import { redirect } from "next/navigation";
+import { AuthRecoveryCard } from "@/components/auth/auth-recovery-card";
+import { OnboardingWizard } from "@/components/auth/onboarding-wizard";
+import { getSafeAuthDiagnostics } from "@/lib/auth/auth";
 import {
+  AppsScriptGatewayError,
+  DatabaseConnectivityError,
   ForbiddenAccountError,
   getAuthenticatedContext,
+  MissingConfigurationError,
   UnauthorizedError,
+  UserInitializationError,
 } from "@/lib/auth/session";
-import { OnboardingWizard } from "@/components/auth/onboarding-wizard";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 export default async function OnboardingPage() {
+  const diag = getSafeAuthDiagnostics();
   let ctx: Awaited<ReturnType<typeof getAuthenticatedContext>>;
+
   try {
     ctx = await getAuthenticatedContext();
   } catch (err) {
@@ -18,7 +26,44 @@ export default async function OnboardingPage() {
       redirect("/login");
     }
     if (err instanceof ForbiddenAccountError) {
-      redirect("/login?error=AccessDenied");
+      return (
+        <AuthRecoveryCard
+          mode="unauthorized"
+          clerkEnabled={diag.clerk_configured}
+        />
+      );
+    }
+    if (err instanceof MissingConfigurationError) {
+      return (
+        <AuthRecoveryCard
+          mode="missing_config"
+          clerkEnabled={diag.clerk_configured}
+        />
+      );
+    }
+    if (err instanceof AppsScriptGatewayError) {
+      return (
+        <AuthRecoveryCard
+          mode="apps_script_error"
+          clerkEnabled={diag.clerk_configured}
+        />
+      );
+    }
+    if (err instanceof DatabaseConnectivityError) {
+      return (
+        <AuthRecoveryCard
+          mode="database_error"
+          clerkEnabled={diag.clerk_configured}
+        />
+      );
+    }
+    if (err instanceof UserInitializationError) {
+      return (
+        <AuthRecoveryCard
+          mode="user_init_error"
+          clerkEnabled={diag.clerk_configured}
+        />
+      );
     }
     throw err;
   }
