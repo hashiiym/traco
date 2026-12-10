@@ -1,6 +1,9 @@
 import type { Metadata, Viewport } from "next";
+import { ClerkProvider } from "@clerk/nextjs";
 import "./globals.css";
 import { Providers } from "@/components/providers";
+import { TRACO_CLERK_APPEARANCE } from "@/lib/auth/clerk-appearance";
+import { getClerkPublishableKey } from "@/lib/auth/config";
 
 function resolveMetadataBase(): URL {
   const prodDomain =
@@ -74,11 +77,29 @@ export default function RootLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
-  return (
+  const publishableKey = getClerkPublishableKey();
+  const content = (
     <html lang="en">
       <body className="min-h-screen bg-[#EDEDED] text-[#171717] antialiased">
         <Providers>{children}</Providers>
       </body>
     </html>
+  );
+
+  if (!publishableKey) {
+    return content;
+  }
+
+  return (
+    <ClerkProvider
+      publishableKey={publishableKey}
+      signInUrl="/login"
+      signUpUrl="/sign-up"
+      signInFallbackRedirectUrl="/dashboard"
+      signUpFallbackRedirectUrl="/onboarding"
+      appearance={TRACO_CLERK_APPEARANCE}
+    >
+      {content}
+    </ClerkProvider>
   );
 }

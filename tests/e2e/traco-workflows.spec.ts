@@ -1,9 +1,40 @@
+import fs from "fs";
+import path from "path";
 import { expect, test } from "@playwright/test";
 
 test.describe("TRACO end-to-end financial workflows", () => {
-  test("rejects unauthenticated API requests with 401", async ({ request }) => {
+  test.beforeAll(() => {
+    const localDbDir = path.join(process.cwd(), ".traco-local");
+    if (fs.existsSync(localDbDir)) {
+      fs.rmSync(localDbDir, { recursive: true, force: true });
+    }
+  });
+  test("rejects unauthenticated API requests with 401 and renders safe Clerk health diagnostics", async ({
+    request,
+    page,
+  }) => {
     const res = await request.get("/api/dashboard");
     expect(res.status()).toBe(401);
+
+    const healthRes = await request.get("/api/health/auth");
+    expect(healthRes.status()).toBe(200);
+    const healthJson = (await healthRes.json()) as {
+      auth_provider: string;
+      allowed_email_configured: boolean;
+    };
+    expect(healthJson.auth_provider).toBe("clerk");
+    expect(healthJson.allowed_email_configured).toBe(true);
+
+    // Unauthenticated /dashboard redirects cleanly to /login without infinite loops
+    await page.goto("/dashboard", { waitUntil: "networkidle" });
+    expect(page.url()).toContain("/login");
+
+    // Unauthorized email sign-in stays on login with clear error and no loading loop
+    await page.getByLabel("Email").fill("intruder@traco.local");
+    await page.getByRole("button", { name: "Continue in local mode" }).click();
+    await expect(
+      page.getByRole("alert").filter({ hasText: /ALLOWED_EMAIL/i })
+    ).toBeVisible();
   });
 
   test("serves brand assets, favicons, manifest, and metadata without broken images", async ({
@@ -134,5 +165,12 @@ test.describe("TRACO end-to-end financial workflows", () => {
     expect(exportRes.status()).toBe(200);
     const csvText = await exportRes.text();
     expect(csvText).toContain("Campus Canteen");
+
+    // 7. Sign out from Settings and confirm protected APIs revert to 401
+    await page.goto("/settings", { waitUntil: "networkidle" });
+    await page.getByRole("button", { name: "Sign out" }).click();
+    await page.waitForURL("**/login");
+    const afterSignOutRes = await page.request.get("/api/dashboard");
+    expect(afterSignOutRes.status()).toBe(401);
   });
 });

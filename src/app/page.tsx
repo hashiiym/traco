@@ -1,22 +1,15 @@
 import Link from "next/link";
 import { ArrowRight, FileText, Lock, ShieldCheck, Users, Wallet } from "lucide-react";
 import { BrandLogo } from "@/components/brand/brand-logo";
-import { auth, authorizeAccountAccess } from "@/lib/auth/auth";
+import { resolveAuthenticatedIdentity } from "@/lib/auth/auth";
+
+export const dynamic = "force-dynamic";
 
 export default async function LandingPage() {
   let isAuthorizedSession = false;
   try {
-    const session = await auth();
-    if (session?.user) {
-      const decision = authorizeAccountAccess({
-        email: session.user.email,
-        provider: "google",
-        emailVerified:
-          (session.user as unknown as { emailVerifiedClaim?: boolean })
-            .emailVerifiedClaim !== false,
-      });
-      isAuthorizedSession = decision.authorized;
-    }
+    await resolveAuthenticatedIdentity();
+    isAuthorizedSession = true;
   } catch {
     isAuthorizedSession = false;
   }

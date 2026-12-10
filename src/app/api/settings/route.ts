@@ -1,13 +1,12 @@
 import { NextRequest } from "next/server";
 import { getAuthenticatedContext } from "@/lib/auth/session";
-import { isGoogleOAuthConfigured } from "@/lib/auth/auth";
+import { getNormalizedAllowedEmail, isClerkConfigured } from "@/lib/auth/config";
 import { isGoogleSheetsConfigured } from "@/lib/repositories";
-import { getRealEnvValue } from "@/lib/utils/env";
 import { enforceApiRateLimit, handleApiError, privateJson } from "@/lib/security/api-utils";
 
 export async function GET(req: NextRequest) {
   try {
-    const { user, service } = await getAuthenticatedContext();
+    const { identity, user, service } = await getAuthenticatedContext();
     enforceApiRateLimit(req, `settings:${user.user_id}`);
     const snapshot = await service.getSnapshot();
 
@@ -17,6 +16,7 @@ export async function GET(req: NextRequest) {
     const userRuleCount = snapshot.merchantRules.filter(
       (r) => r.user_id === user.user_id
     ).length;
+    const clerkReady = isClerkConfigured();
 
     return privateJson({
       user: {
@@ -29,8 +29,10 @@ export async function GET(req: NextRequest) {
       },
       environment: {
         persistence_mode: isGoogleSheetsConfigured() ? "google_sheets" : "local_dev",
-        google_oauth_configured: isGoogleOAuthConfigured(),
-        single_account_restricted: Boolean(getRealEnvValue(process.env.ALLOWED_EMAIL)),
+        auth_provider: identity.authProvider,
+        clerk_configured: clerkReady,
+        google_oauth_configured: clerkReady,
+        single_account_restricted: Boolean(getNormalizedAllowedEmail()),
       },
       stats: {
         import_batches: userBatchCount,

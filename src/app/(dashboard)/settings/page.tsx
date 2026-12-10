@@ -1,11 +1,11 @@
 "use client";
 
 import { useState } from "react";
-import { signOut } from "next-auth/react";
 import { useQuery } from "@tanstack/react-query";
-import { Activity, Download, History, LogOut, ShieldCheck } from "lucide-react";
+import { Activity, Download, History, ShieldCheck } from "lucide-react";
 import Link from "next/link";
 import { BrandLogo } from "@/components/brand/brand-logo";
+import { SettingsSignOutControls } from "@/components/auth/settings-sign-out";
 import { PwaInstallCard } from "@/components/pwa/install-prompt";
 import { Button, Card, SkeletonCard, StatusPill } from "@/components/ui/primitives";
 import { apiFetch } from "@/lib/utils/api-client";
@@ -21,6 +21,8 @@ interface SettingsResponse {
   };
   environment: {
     persistence_mode: "google_sheets" | "local_dev";
+    auth_provider: "clerk" | "local_dev";
+    clerk_configured: boolean;
     google_oauth_configured: boolean;
     single_account_restricted: boolean;
   };
@@ -231,15 +233,11 @@ export default function SettingsPage() {
         </div>
       </Card>
 
-      <div className="flex justify-end">
-        <Button
-          variant="danger"
-          onClick={() => signOut({ callbackUrl: "/login" })}
-        >
-          <LogOut className="h-4 w-4" />
-          <span>Sign out</span>
-        </Button>
-      </div>
+      {data && (
+        <SettingsSignOutControls
+          clerkConfigured={data.environment.clerk_configured}
+        />
+      )}
     </div>
   );
 }

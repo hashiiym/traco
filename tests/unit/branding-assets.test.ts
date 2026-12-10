@@ -65,10 +65,16 @@ describe("Traco branding assets & PWA manifest", () => {
     );
   });
 
-  it("keeps /api/ and /login excluded from service worker caching and bumps cache version", () => {
+  it("keeps auth, session, and API routes excluded from service worker caching and removes session HTML from precache", () => {
     const sw = fs.readFileSync(path.join(PUBLIC_DIR, "sw.js"), "utf8");
-    expect(sw).toContain("traco-static-v4");
-    expect(sw).toContain('url.pathname.startsWith("/api/")');
-    expect(sw).toContain('url.pathname === "/login"');
+    expect(sw).toContain("traco-static-v5");
+    expect(sw).toContain('"/api/"');
+    expect(sw).toContain('"/__clerk"');
+    expect(sw).toContain('"/login"');
+    expect(sw).toContain('"/sign-up"');
+    expect(sw).toContain('url.pathname === "/"');
+    // Ensure "/" HTML is not in STATIC_ASSET_ALLOWLIST precaching
+    const allowlistBlock = sw.match(/STATIC_ASSET_ALLOWLIST\s*=\s*\[([\s\S]*?)\]/)?.[1] ?? "";
+    expect(allowlistBlock).not.toContain('"/"');
   });
 });

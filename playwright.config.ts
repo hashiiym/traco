@@ -17,13 +17,15 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: "npx next dev -p 3000",
+    command: "node node_modules/next/dist/bin/next dev -p 3000",
     url: "http://localhost:3000",
-    reuseExistingServer: false,
+    reuseExistingServer: !process.env.CI,
     timeout: 120_000,
     env: {
       TRACO_DEV_MODE: "true",
       ALLOWED_EMAIL: "e2e@traco.local",
+      NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: "",
+      CLERK_SECRET_KEY: "",
     },
   },
 });

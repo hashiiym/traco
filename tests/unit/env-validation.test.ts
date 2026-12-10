@@ -8,9 +8,8 @@ import {
 
 const VALID_TEST_ENV: NodeJS.ProcessEnv = {
   NODE_ENV: "test",
-  AUTH_SECRET: "super-secret-auth-key-32-chars-long!!",
-  AUTH_GOOGLE_ID: "1234567890-abcdef.apps.googleusercontent.com",
-  AUTH_GOOGLE_SECRET: "GOCSPX-test-secret-value",
+  NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: "pk_test_dGVzdC1jbGVyay1wdWJsaXNoYWJsZS1rZXk$",
+  CLERK_SECRET_KEY: "sk_test_test_clerk_secret_key_value_12345",
   ALLOWED_EMAIL: "student@gmail.com",
   GOOGLE_SHEET_ID: "1AbCdEfGhIjKlMnOpQrStUvWxYz123456789",
   GOOGLE_SERVICE_ACCOUNT_EMAIL: "traco-sa@traco-project.iam.gserviceaccount.com",
@@ -20,7 +19,7 @@ const VALID_TEST_ENV: NodeJS.ProcessEnv = {
   APPS_SCRIPT_SIGNING_SECRET: "hmac-signing-secret-at-least-16-chars",
 };
 
-describe("Zod server environment validation", () => {
+describe("Zod server environment validation (Clerk + Sheets)", () => {
   it("accepts a complete valid production environment", () => {
     const validated = getValidatedProductionEnv(VALID_TEST_ENV);
     expect(validated.ALLOWED_EMAIL).toBe("student@gmail.com");
@@ -31,11 +30,11 @@ describe("Zod server environment validation", () => {
     expect(diag.invalid_or_missing_keys).toEqual([]);
   });
 
-  it("rejects placeholders, insecure URLs, and short secrets without leaking values", () => {
-    const secretVal = "short-secret";
+  it("rejects placeholders, insecure URLs, and invalid Clerk keys without leaking values", () => {
+    const secretVal = "not-a-valid-clerk-secret";
     const badEnv: NodeJS.ProcessEnv = {
       ...VALID_TEST_ENV,
-      AUTH_SECRET: secretVal,
+      CLERK_SECRET_KEY: secretVal,
       APPS_SCRIPT_URL: "http://insecure.example.com/exec",
       ALLOWED_EMAIL: "you@example.com",
     };
@@ -47,11 +46,11 @@ describe("Zod server environment validation", () => {
       thrownMessage = err instanceof Error ? err.message : "";
     }
 
-    expect(thrownMessage).toContain("AUTH_SECRET");
+    expect(thrownMessage).toContain("CLERK_SECRET_KEY");
     expect(thrownMessage).toContain("APPS_SCRIPT_URL");
     expect(thrownMessage).toContain("ALLOWED_EMAIL");
     expect(thrownMessage).not.toContain(secretVal);
-    expect(thrownMessage).not.toContain("GOCSPX-test-secret-value");
+    expect(thrownMessage).not.toContain("hmac-signing-secret-at-least-16-chars");
   });
 
   it("ensures no client code accesses server-only env vars or defines NEXT_PUBLIC secret vars", () => {
@@ -65,11 +64,10 @@ describe("Zod server environment validation", () => {
       /process\.env\.GOOGLE_SERVICE_ACCOUNT_EMAIL/,
       /process\.env\.APPS_SCRIPT_SIGNING_SECRET/,
       /process\.env\.APPS_SCRIPT_URL/,
-      /process\.env\.AUTH_GOOGLE_SECRET/,
-      /process\.env\.AUTH_SECRET/,
+      /process\.env\.CLERK_SECRET_KEY/,
       /NEXT_PUBLIC_GOOGLE_PRIVATE_KEY/,
       /NEXT_PUBLIC_APPS_SCRIPT/,
-      /NEXT_PUBLIC_AUTH_SECRET/,
+      /NEXT_PUBLIC_CLERK_SECRET_KEY/,
       /@\/lib\/config\/env/,
     ];
 

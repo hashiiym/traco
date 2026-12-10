@@ -12,9 +12,18 @@ const normalizePrivateKey = (raw: string | undefined): string | undefined => {
 };
 
 export const AuthEnvSchema = z.object({
-  AUTH_SECRET: z.string().min(16, "AUTH_SECRET must be at least 16 characters"),
-  AUTH_GOOGLE_ID: z.string().min(10, "AUTH_GOOGLE_ID is invalid or missing"),
-  AUTH_GOOGLE_SECRET: z.string().min(8, "AUTH_GOOGLE_SECRET is invalid or missing"),
+  NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: z
+    .string()
+    .regex(
+      /^pk_(test|live)_\S{10,}$/,
+      "NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY is invalid or missing"
+    ),
+  CLERK_SECRET_KEY: z
+    .string()
+    .regex(
+      /^sk_(test|live)_\S{10,}$/,
+      "CLERK_SECRET_KEY is invalid or missing"
+    ),
   ALLOWED_EMAIL: z.string().email("ALLOWED_EMAIL must be a valid email address"),
 });
 
@@ -55,13 +64,10 @@ export type AppsScriptEnv = z.infer<typeof AppsScriptEnvSchema>;
 
 function readRawEnvObject(env: NodeJS.ProcessEnv = process.env) {
   return {
-    AUTH_SECRET:
-      getRealEnvValue(env.AUTH_SECRET) ?? getRealEnvValue(env.NEXTAUTH_SECRET),
-    AUTH_GOOGLE_ID:
-      getRealEnvValue(env.AUTH_GOOGLE_ID) ?? getRealEnvValue(env.GOOGLE_CLIENT_ID),
-    AUTH_GOOGLE_SECRET:
-      getRealEnvValue(env.AUTH_GOOGLE_SECRET) ??
-      getRealEnvValue(env.GOOGLE_CLIENT_SECRET),
+    NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: getRealEnvValue(
+      env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY
+    ),
+    CLERK_SECRET_KEY: getRealEnvValue(env.CLERK_SECRET_KEY),
     ALLOWED_EMAIL: getRealEnvValue(env.ALLOWED_EMAIL)?.toLowerCase(),
     GOOGLE_SHEET_ID: getRealEnvValue(env.GOOGLE_SHEET_ID),
     GOOGLE_SERVICE_ACCOUNT_EMAIL: getRealEnvValue(env.GOOGLE_SERVICE_ACCOUNT_EMAIL),
