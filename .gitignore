@@ -1,0 +1,25 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.*
+
+# Next.js
+.next/
+out/
+build/
+
+# Testing
+coverage/
+playwright-report/
+test-results/
+
+# Local dev data & environment
+.env
+.env*.local
+.traco-local/
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+*.tsbuildinfo
+next-env.d.ts

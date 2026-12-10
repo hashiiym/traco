@@ -1,0 +1,414 @@
+"use client";
+
+import { Suspense, useMemo, useState } from "react";
+import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowLeft, CheckCircle2 } from "lucide-react";
+import {
+  Button,
+  Card,
+  FieldLabel,
+  Input,
+  Select,
+  SkeletonCard,
+} from "@/components/ui/primitives";
+import { apiFetch, newOperationId } from "@/lib/utils/api-client";
+import { istDatetimeLocalToUtcIso, toIstDatetimeLocalValue } from "@/lib/utils/dates";
+import { parseInrToPaise } from "@/lib/utils/money";
+import type {
+  CategoryRecord,
+  ContactSummary,
+  PaymentMethod,
+  TransactionType,
+  WalletWithBalance,
+} from "@/types/domain";
+
+function NewTransactionContent() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const queryClient = useQueryClient();
+
+  const initialType = (searchParams.get("type") as TransactionType | null) ?? "expense";
+  const initialContactId = searchParams.get("contactId") ?? "";
+
+  const [type, setType] = useState<TransactionType>(initialType);
+  const [amount, setAmount] = useState("");
+  const [sourceWalletId, setSourceWalletId] = useState("");
+  const [destWalletId, setDestWalletId] = useState("");
+  const [categoryId, setCategoryId] = useState("");
+  const [contactId, setContactId] = useState(initialContactId);
+  const [newPersonName, setNewPersonName] = useState("");
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("gpay");
+  const [merchant, setMerchant] = useState("");
+  const [note, setNote] = useState("");
+  const [occurredAtLocal, setOccurredAtLocal] = useState(() =>
+    toIstDatetimeLocalValue(new Date().toISOString())
+  );
+  const [dueAt, setDueAt] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [opId, setOpId] = useState(() => newOperationId());
+
+  const { data: walletsData, isLoading: walletsLoading } = useQuery({
+    queryKey: ["wallets"],
+    queryFn: () => apiFetch<{ wallets: WalletWithBalance[] }>("/api/wallets"),
+  });
+
+  const { data: catsData } = useQuery({
+    queryKey: ["categories"],
+    queryFn: () => apiFetch<{ categories: CategoryRecord[] }>("/api/categories"),
+  });
+
+  const { data: contactsData } = useQuery({
+    queryKey: ["contacts"],
+    queryFn: () => apiFetch<{ contacts: ContactSummary[] }>("/api/contacts"),
+  });
+
+  const wallets = useMemo(() => walletsData?.wallets ?? [], [walletsData]);
+  const categories = useMemo(() => catsData?.categories ?? [], [catsData]);
+  const contacts = useMemo(() => contactsData?.contacts ?? [], [contactsData]);
+
+  const effectiveSourceWalletId =
+    sourceWalletId ||
+    (wallets.find((w) => w.type === "bank") ?? wallets[0])?.wallet_id ||
+    "";
+  const effectiveDestWalletId =
+    destWalletId ||
+    (wallets.find((w) => w.type === "cash") ?? wallets[wallets.length - 1])?.wallet_id ||
+    "";
+
+  const filteredCategories = categories.filter(
+    (c) => c.type === (type === "income" ? "income" : "expense")
+  );
+  const effectiveCategoryId = filteredCategories.some(
+    (c) => c.category_id === categoryId
+  )
+    ? categoryId
+    : filteredCategories[0]?.category_id ?? "";
+
+  const needsSourceWallet =
+    type === "expense" || type === "transfer" || type === "lend";
+  const needsDestWallet =
+    type === "income" || type === "transfer" || type === "borrow" || type === "refund";
+  const needsCategory = type === "expense" || type === "income" || type === "refund";
+  const needsPerson = type === "lend" || type === "borrow";
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setSubmitting(true);
+
+    try {
+      const amountPaise = parseInrToPaise(amount);
+      if (amountPaise <= 0) throw new Error("Amount must be greater than zero");
+
+      let resolvedContactId = contactId;
+      if (needsPerson && resolvedContactId === "__new__") {
+        if (!newPersonName.trim()) {
+          throw new Error("Enter the person's name");
+        }
+        const created = await apiFetch<{ contact: { contact_id: string } }>(
+          "/api/contacts",
+          {
+            method: "POST",
+            body: JSON.stringify({
+              operation_id: `${opId}_contact`,
+              name: newPersonName.trim(),
+              nickname: "",
+              note: "",
+            }),
+          }
+        );
+        resolvedContactId = created.contact.contact_id;
+      }
+
+      if (needsPerson && !resolvedContactId) {
+        throw new Error("Select or create a person");
+      }
+
+      await apiFetch("/api/transactions", {
+        method: "POST",
+        body: JSON.stringify({
+          operation_id: opId,
+          type,
+          amount_paise: amountPaise,
+          source_wallet_id: needsSourceWallet ? effectiveSourceWalletId : "",
+          destination_wallet_id: needsDestWallet ? effectiveDestWalletId : "",
+          category_id: needsCategory ? effectiveCategoryId : "",
+          contact_id: needsPerson ? resolvedContactId : "",
+          debt_id: "",
+          payment_method: paymentMethod,
+          merchant: merchant.trim(),
+          note: note.trim(),
+          occurred_at: istDatetimeLocalToUtcIso(occurredAtLocal),
+          due_at: dueAt,
+        }),
+      });
+
+      await queryClient.invalidateQueries();
+      router.push("/dashboard");
+      router.refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save transaction");
+      setSubmitting(false);
+    }
+  }
+
+  if (walletsLoading) return <SkeletonCard className="h-80" />;
+
+  return (
+    <div className="mx-auto max-w-xl space-y-5">
+      <header className="flex items-center gap-3">
+        <Link
+          href="/dashboard"
+          className="flex h-10 w-10 items-center justify-center rounded-full border border-[#DDDDDD] bg-white text-[#171717]"
+          aria-label="Back to dashboard"
+        >
+          <ArrowLeft className="h-4 w-4" />
+        </Link>
+        <div>
+          <h1 className="text-xl font-semibold tracking-tight">New transaction</h1>
+          <p className="text-xs text-[#737373]">
+            Fast manual entry with atomic ledger accounting.
+          </p>
+        </div>
+      </header>
+
+      {error && (
+        <div
+          role="alert"
+          className="rounded-2xl border border-[#B84545]/30 bg-[#B84545]/10 px-4 py-3 text-sm text-[#962F2F]"
+        >
+          {error}
+        </div>
+      )}
+
+      <Card>
+        <form onSubmit={handleSubmit} className="space-y-4">
+          {/* Type Pills */}
+          <div>
+            <FieldLabel>Transaction type</FieldLabel>
+            <div className="flex flex-wrap gap-2">
+              {(
+                [
+                  ["expense", "Expense"],
+                  ["income", "Income"],
+                  ["transfer", "Transfer"],
+                  ["lend", "Lend"],
+                  ["borrow", "Borrow"],
+                  ["refund", "Refund"],
+                ] as const
+              ).map(([val, label]) => (
+                <button
+                  key={val}
+                  type="button"
+                  onClick={() => {
+                    setType(val);
+                    setOpId(newOperationId());
+                  }}
+                  className={`min-h-[38px] rounded-full px-4 text-xs font-medium transition-colors ${
+                    type === val
+                      ? "bg-[#202123] text-white"
+                      : "border border-[#DDDDDD] bg-white text-[#171717] hover:bg-[#F7F7F7]"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <FieldLabel htmlFor="tx-amount">Amount (₹)</FieldLabel>
+            <Input
+              id="tx-amount"
+              inputMode="decimal"
+              placeholder="e.g. 150 or 1250.50"
+              value={amount}
+              onChange={(e) => setAmount(e.target.value)}
+              className="text-lg font-semibold tabular-nums"
+              required
+            />
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            {needsSourceWallet && (
+              <div>
+                <FieldLabel htmlFor="tx-src-wallet">
+                  {type === "transfer" ? "From wallet" : "Source wallet"}
+                </FieldLabel>
+                <Select
+                  id="tx-src-wallet"
+                  value={effectiveSourceWalletId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setSourceWalletId(nextId);
+                    const w = wallets.find((item) => item.wallet_id === nextId);
+                    if (w?.type === "cash") setPaymentMethod("cash");
+                  }}
+                  required
+                >
+                  {wallets.map((w) => (
+                    <option key={w.wallet_id} value={w.wallet_id}>
+                      {w.name}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            )}
+
+            {needsDestWallet && (
+              <div>
+                <FieldLabel htmlFor="tx-dest-wallet">
+                  {type === "transfer" ? "To wallet" : "Receiving wallet"}
+                </FieldLabel>
+                <Select
+                  id="tx-dest-wallet"
+                  value={effectiveDestWalletId}
+                  onChange={(e) => setDestWalletId(e.target.value)}
+                  required
+                >
+                  {wallets.map((w) => (
+                    <option key={w.wallet_id} value={w.wallet_id}>
+                      {w.name}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            )}
+
+            {needsCategory && (
+              <div>
+                <FieldLabel htmlFor="tx-category">Category</FieldLabel>
+                <Select
+                  id="tx-category"
+                  value={effectiveCategoryId}
+                  onChange={(e) => setCategoryId(e.target.value)}
+                  required
+                >
+                  {filteredCategories.map((c) => (
+                    <option key={c.category_id} value={c.category_id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            )}
+
+            {needsPerson && (
+              <div>
+                <FieldLabel htmlFor="tx-person">Person</FieldLabel>
+                <Select
+                  id="tx-person"
+                  value={contactId}
+                  onChange={(e) => setContactId(e.target.value)}
+                  required
+                >
+                  <option value="">Select a person...</option>
+                  {contacts.map((c) => (
+                    <option key={c.contact_id} value={c.contact_id}>
+                      {c.name}
+                    </option>
+                  ))}
+                  <option value="__new__">+ Create new person</option>
+                </Select>
+              </div>
+            )}
+
+            <div>
+              <FieldLabel htmlFor="tx-method">Payment method</FieldLabel>
+              <Select
+                id="tx-method"
+                value={paymentMethod}
+                onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod)}
+              >
+                <option value="gpay">Google Pay</option>
+                <option value="cash">Cash</option>
+                <option value="upi">UPI</option>
+                <option value="bank_transfer">Bank transfer</option>
+                <option value="card">Card</option>
+                <option value="other">Other</option>
+              </Select>
+            </div>
+          </div>
+
+          {needsPerson && contactId === "__new__" && (
+            <div>
+              <FieldLabel htmlFor="new-person-name">New person name</FieldLabel>
+              <Input
+                id="new-person-name"
+                value={newPersonName}
+                onChange={(e) => setNewPersonName(e.target.value)}
+                placeholder="e.g. Rohan"
+                required
+              />
+            </div>
+          )}
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <FieldLabel htmlFor="tx-merchant">
+                {needsPerson ? "Context (optional)" : "Merchant / description (optional)"}
+              </FieldLabel>
+              <Input
+                id="tx-merchant"
+                value={merchant}
+                onChange={(e) => setMerchant(e.target.value)}
+                placeholder="e.g. Hostel Mess, Swiggy"
+              />
+            </div>
+
+            <div>
+              <FieldLabel htmlFor="tx-date">Date &amp; time (IST)</FieldLabel>
+              <Input
+                id="tx-date"
+                type="datetime-local"
+                value={occurredAtLocal}
+                onChange={(e) => setOccurredAtLocal(e.target.value)}
+                required
+              />
+            </div>
+          </div>
+
+          {needsPerson && (
+            <div>
+              <FieldLabel htmlFor="tx-due">Due date (optional)</FieldLabel>
+              <Input
+                id="tx-due"
+                type="date"
+                value={dueAt}
+                onChange={(e) => setDueAt(e.target.value)}
+              />
+            </div>
+          )}
+
+          <div>
+            <FieldLabel htmlFor="tx-note">Note (optional)</FieldLabel>
+            <Input
+              id="tx-note"
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              placeholder="Optional note"
+            />
+          </div>
+
+          <div className="pt-2">
+            <Button type="submit" className="w-full" disabled={submitting}>
+              <CheckCircle2 className="h-4 w-4" />
+              <span>{submitting ? "Recording..." : "Confirm transaction"}</span>
+            </Button>
+          </div>
+        </form>
+      </Card>
+    </div>
+  );
+}
+
+export default function NewTransactionPage() {
+  return (
+    <Suspense fallback={<SkeletonCard className="h-80" />}>
+      <NewTransactionContent />
+    </Suspense>
+  );
+}

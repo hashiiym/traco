@@ -1,0 +1,52 @@
+{
+  "name": "traco",
+  "version": "1.0.0",
+  "private": true,
+  "description": "TRACO — Privacy-focused personal finance management PWA backed by Google Sheets and Google Apps Script",
+  "scripts": {
+    "dev": "next dev --turbopack",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:e2e": "playwright test",
+    "db:setup": "tsx scripts/setup-database.ts",
+    "db:validate": "tsx scripts/validate-schema.ts"
+  },
+  "dependencies": {
+    "@hookform/resolvers": "7.0.13",
+    "@tanstack/react-query": "5.108.7",
+    "class-variance-authority": "0.7.1",
+    "clsx": "2.1.1",
+    "google-auth-library": "11.4.0",
+    "lucide-react": "1.89.0",
+    "motion": "15.0.2",
+    "next": "16.5.1",
+    "next-auth": "5.0.0-beta.32",
+    "pdfjs-dist": "6.5.438",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-hook-form": "7.93.0",
+    "recharts": "3.11.3",
+    "tailwind-merge": "3.5.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2",
+    "@tailwindcss/postcss": "4.3.5",
+    "@testing-library/react": "16.3.2",
+    "@types/node": "24.10.0",
+    "@types/react": "19.2.14",
+    "@types/react-dom": "19.2.3",
+    "@vitejs/plugin-react": "5.1.4",
+    "eslint": "9.39.4",
+    "eslint-config-next": "16.5.1",
+    "jsdom": "28.1.0",
+    "tailwindcss": "4.3.5",
+    "tsx": "4.21.0",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
+  }
+}

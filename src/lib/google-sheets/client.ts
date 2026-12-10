@@ -1,0 +1,255 @@
+import { JWT } from "google-auth-library";
+import {
+  ALL_SHEET_NAMES,
+  deserializeSheetRows,
+  SCHEMA_VERSION,
+  SHEET_HEADERS,
+  type SheetName,
+} from "./schema";
+import type { DatabaseSnapshot } from "@/types/domain";
+
+const SHEETS_API_BASE = "https://sheets.googleapis.com/v4/spreadsheets";
+const SHEETS_SCOPES = ["https://www.googleapis.com/auth/spreadsheets"];
+
+export class SheetsQuotaError extends Error {
+  constructor(message = "Google Sheets API rate limit reached. Please retry shortly.") {
+    super(message);
+    this.name = "SheetsQuotaError";
+  }
+}
+
+function getServiceConfig() {
+  const sheetId = process.env.GOOGLE_SHEET_ID;
+  const clientEmail = process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL;
+  const privateKey = process.env.GOOGLE_PRIVATE_KEY?.replace(/\\n/g, "\n");
+
+  if (!sheetId || !clientEmail || !privateKey) {
+    throw new Error("Google Sheets service account credentials are not configured.");
+  }
+
+  return { sheetId, clientEmail, privateKey };
+}
+
+let cachedAuthClient: JWT | null = null;
+
+async function getAccessToken(): Promise<{ token: string; sheetId: string }> {
+  const { sheetId, clientEmail, privateKey } = getServiceConfig();
+  if (!cachedAuthClient) {
+    cachedAuthClient = new JWT({
+      email: clientEmail,
+      key: privateKey,
+      scopes: SHEETS_SCOPES,
+    });
+  }
+  const res = await cachedAuthClient.getAccessToken();
+  if (!res.token) {
+    throw new Error("Failed to obtain Google Sheets OAuth access token.");
+  }
+  return { token: res.token, sheetId };
+}
+
+/**
+ * Bounded exponential backoff with jitter for transient 429 / 503 Google API errors.
+ */
+async function fetchWithRetry(
+  url: string,
+  init: RequestInit,
+  maxAttempts = 4
+): Promise<Response> {
+  let attempt = 0;
+  let lastError: unknown;
+
+  while (attempt < maxAttempts) {
+    attempt++;
+    try {
+      const response = await fetch(url, { ...init, cache: "no-store" });
+      if (response.status === 429 || response.status === 503 || response.status === 502) {
+        if (attempt >= maxAttempts) {
+          throw new SheetsQuotaError(
+            `Google Sheets temporary/quota error (HTTP ${response.status})`
+          );
+        }
+        const baseDelay = 250 * Math.pow(2, attempt - 1);
+        const jitter = Math.floor(Math.random() * 180);
+        await new Promise((r) => setTimeout(r, baseDelay + jitter));
+        continue;
+      }
+      return response;
+    } catch (err) {
+      lastError = err;
+      if (attempt >= maxAttempts) break;
+      const baseDelay = 250 * Math.pow(2, attempt - 1);
+      const jitter = Math.floor(Math.random() * 180);
+      await new Promise((r) => setTimeout(r, baseDelay + jitter));
+    }
+  }
+
+  throw lastError instanceof Error
+    ? lastError
+    : new Error("Google Sheets request failed after retries");
+}
+
+interface ValueRange {
+  range: string;
+  values?: unknown[][];
+}
+
+/**
+ * Reads all 14 sheets in a single batched Google Sheets API request.
+ */
+export async function readFullSnapshotFromSheets(): Promise<DatabaseSnapshot> {
+  const { token, sheetId } = await getAccessToken();
+  const rangesQuery = ALL_SHEET_NAMES.map(
+    (name) => `ranges=${encodeURIComponent(`${name}!A:Z`)}`
+  ).join("&");
+
+  const url = `${SHEETS_API_BASE}/${encodeURIComponent(sheetId)}/values:batchGet?${rangesQuery}&valueRenderOption=UNFORMATTED_VALUE`;
+  const res = await fetchWithRetry(url, {
+    method: "GET",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+
+  if (!res.ok) {
+    const body = await res.text();
+    throw new Error(`Google Sheets read failed (${res.status}): ${body.slice(0, 200)}`);
+  }
+
+  const data = (await res.json()) as { valueRanges?: ValueRange[] };
+  const byName = new Map<SheetName, unknown[][] | undefined>();
+  const ranges = data.valueRanges ?? [];
+  ALL_SHEET_NAMES.forEach((name, idx) => {
+    byName.set(name, ranges[idx]?.values);
+  });
+
+  return {
+    users: deserializeSheetRows("Users", byName.get("Users")),
+    wallets: deserializeSheetRows("Wallets", byName.get("Wallets")),
+    transactions: deserializeSheetRows("Transactions", byName.get("Transactions")),
+    ledgerEntries: deserializeSheetRows("LedgerEntries", byName.get("LedgerEntries")),
+    contacts: deserializeSheetRows("Contacts", byName.get("Contacts")),
+    debts: deserializeSheetRows("Debts", byName.get("Debts")),
+    settlements: deserializeSheetRows("Settlements", byName.get("Settlements")),
+    categories: deserializeSheetRows("Categories", byName.get("Categories")),
+    budgets: deserializeSheetRows("Budgets", byName.get("Budgets")),
+    importBatches: deserializeSheetRows("ImportBatches", byName.get("ImportBatches")),
+    merchantRules: deserializeSheetRows("MerchantRules", byName.get("MerchantRules")),
+    reconciliations: deserializeSheetRows("Reconciliations", byName.get("Reconciliations")),
+    auditLogs: deserializeSheetRows("AuditLogs", byName.get("AuditLogs")),
+    settings: deserializeSheetRows("Settings", byName.get("Settings")),
+  };
+}
+
+/**
+ * Ensures all 14 TRACO_DATABASE sheets exist with exact versioned headers.
+ * Safe to run idempotently via `npm run db:setup`.
+ */
+export async function ensureSpreadsheetSchema(): Promise<{
+  createdSheets: SheetName[];
+  initializedHeaders: SheetName[];
+}> {
+  const { token, sheetId } = await getAccessToken();
+
+  const metaRes = await fetchWithRetry(
+    `${SHEETS_API_BASE}/${encodeURIComponent(sheetId)}?fields=sheets.properties.title`,
+    { method: "GET", headers: { Authorization: `Bearer ${token}` } }
+  );
+  if (!metaRes.ok) {
+    throw new Error(`Failed to fetch spreadsheet metadata: ${metaRes.status}`);
+  }
+  const meta = (await metaRes.json()) as {
+    sheets?: Array<{ properties?: { title?: string } }>;
+  };
+  const existingTitles = new Set(
+    (meta.sheets ?? []).map((s) => s.properties?.title).filter(Boolean) as string[]
+  );
+
+  const createdSheets: SheetName[] = [];
+  const missingSheets = ALL_SHEET_NAMES.filter((name) => !existingTitles.has(name));
+
+  if (missingSheets.length > 0) {
+    const batchRes = await fetchWithRetry(
+      `${SHEETS_API_BASE}/${encodeURIComponent(sheetId)}:batchUpdate`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          requests: missingSheets.map((title) => ({
+            addSheet: { properties: { title } },
+          })),
+        }),
+      }
+    );
+    if (!batchRes.ok) {
+      throw new Error(`Failed to create missing sheets: ${batchRes.status}`);
+    }
+    createdSheets.push(...missingSheets);
+  }
+
+  // Check and initialize header rows where empty
+  const rangesQuery = ALL_SHEET_NAMES.map(
+    (name) => `ranges=${encodeURIComponent(`${name}!1:1`)}`
+  ).join("&");
+  const hdrRes = await fetchWithRetry(
+    `${SHEETS_API_BASE}/${encodeURIComponent(sheetId)}/values:batchGet?${rangesQuery}`,
+    { method: "GET", headers: { Authorization: `Bearer ${token}` } }
+  );
+  if (!hdrRes.ok) {
+    throw new Error(`Failed to read sheet headers: ${hdrRes.status}`);
+  }
+  const hdrData = (await hdrRes.json()) as { valueRanges?: ValueRange[] };
+  const initializedHeaders: SheetName[] = [];
+  const updates: Array<{ range: string; values: string[][] }> = [];
+
+  ALL_SHEET_NAMES.forEach((name, idx) => {
+    const row = hdrData.valueRanges?.[idx]?.values?.[0];
+    if (!row || row.length === 0) {
+      updates.push({
+        range: `${name}!A1`,
+        values: [[...SHEET_HEADERS[name]]],
+      });
+      initializedHeaders.push(name);
+    }
+  });
+
+  if (updates.length > 0) {
+    const updRes = await fetchWithRetry(
+      `${SHEETS_API_BASE}/${encodeURIComponent(sheetId)}/values:batchUpdate`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          valueInputOption: "RAW",
+          data: updates,
+        }),
+      }
+    );
+    if (!updRes.ok) {
+      throw new Error(`Failed to initialize sheet headers: ${updRes.status}`);
+    }
+  }
+
+  // Ensure schema_version setting exists if Settings was newly initialized
+  if (initializedHeaders.includes("Settings")) {
+    await fetchWithRetry(
+      `${SHEETS_API_BASE}/${encodeURIComponent(sheetId)}/values/Settings!A:D:append?valueInputOption=RAW`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          values: [["system", "schema_version", SCHEMA_VERSION, new Date().toISOString()]],
+        }),
+      }
+    );
+  }
+
+  return { createdSheets, initializedHeaders };
+}

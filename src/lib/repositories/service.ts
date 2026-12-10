@@ -1,0 +1,1454 @@
+import { randomUUID } from "crypto";
+import {
+  assertCashWalletNonNegative,
+  buildLedgerEntriesForTransaction,
+  buildNewTransactionRecord,
+  buildReversalLedgerEntries,
+  computeWalletBalancePaise,
+  computeWalletsWithBalances,
+  isDisplayableTransaction,
+} from "@/domain/finance/engine";
+import { buildDefaultCategoriesForUser } from "@/domain/finance/defaults";
+import { computeContactSummaries, computeDebtWithBalance } from "@/domain/debts/engine";
+import { normalizeMerchantKey } from "@/lib/security/sanitize";
+import { getIstMonthKey, nowUtcIso } from "@/lib/utils/dates";
+import type {
+  BudgetRecord,
+  CategoryRecord,
+  ContactRecord,
+  DatabaseSnapshot,
+  DebtRecord,
+  ImportBatchRecord,
+  LedgerEntryRecord,
+  MerchantRuleRecord,
+  PaymentMethod,
+  ReconciliationRecord,
+  SettlementRecord,
+  TransactionRecord,
+  TransactionType,
+  UserRecord,
+  WalletRecord,
+} from "@/types/domain";
+import type { RepositoryMutation, TracoRepository } from "./types";
+
+export class DomainConflictError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "DomainConflictError";
+  }
+}
+
+export class DomainNotFoundError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "DomainNotFoundError";
+  }
+}
+
+export class DomainValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "DomainValidationError";
+  }
+}
+
+export class TracoService {
+  constructor(private readonly repo: TracoRepository) {}
+
+  async getSnapshot(): Promise<DatabaseSnapshot> {
+    return this.repo.getSnapshot();
+  }
+
+  /**
+   * Ensures an authenticated user record exists in TRACO_DATABASE.
+   * Seeds default categories on first creation.
+   */
+  async ensureUser(identity: {
+    google_subject: string;
+    email: string;
+    display_name: string;
+  }): Promise<UserRecord> {
+    const snapshot = await this.repo.getSnapshot();
+    const existing = snapshot.users.find(
+      (u) =>
+        u.email.toLowerCase() === identity.email.toLowerCase() ||
+        (identity.google_subject && u.google_subject === identity.google_subject)
+    );
+    if (existing) {
+      return existing;
+    }
+
+    const userId = randomUUID();
+    const now = nowUtcIso();
+    const user: UserRecord = {
+      user_id: userId,
+      google_subject: identity.google_subject,
+      email: identity.email.toLowerCase(),
+      display_name: identity.display_name || identity.email.split("@")[0] || "Traco User",
+      currency: "INR",
+      timezone: "Asia/Kolkata",
+      created_at: now,
+      status: "active",
+    };
+    const defaultCategories = buildDefaultCategoriesForUser(userId);
+
+    await this.repo.commitMutation({
+      operation_id: `bootstrap_${userId}`,
+      user_id: userId,
+      action: "user_bootstrap",
+      resource_type: "User",
+      resource_id: userId,
+      appends: {
+        users: [user],
+        categories: defaultCategories,
+      },
+    });
+
+    return user;
+  }
+
+  async completeOnboarding(
+    userId: string,
+    input: {
+      operation_id: string;
+      display_name: string;
+      opening_balance_at: string;
+      cash_wallet_name: string;
+      cash_opening_balance_paise: number;
+      bank_wallets: Array<{
+        name: string;
+        type: "bank" | "savings" | "upi_lite" | "custom";
+        bank_name: string;
+        masked_identifier: string;
+        opening_balance_paise: number;
+      }>;
+      monthly_budget_paise?: number;
+      existing_debts: Array<{
+        person_name: string;
+        direction: "lent" | "borrowed";
+        amount_paise: number;
+        note: string;
+      }>;
+    }
+  ): Promise<{ user_id: string; wallets_created: number }> {
+    const snapshot = await this.repo.getSnapshot();
+    const user = snapshot.users.find((u) => u.user_id === userId);
+    if (!user) throw new DomainNotFoundError("User record not found");
+
+    const existingWallets = snapshot.wallets.filter((w) => w.user_id === userId);
+    if (existingWallets.length > 0) {
+      return { user_id: userId, wallets_created: existingWallets.length };
+    }
+
+    const now = nowUtcIso();
+    const wallets: WalletRecord[] = [
+      {
+        wallet_id: randomUUID(),
+        user_id: userId,
+        name: input.cash_wallet_name,
+        type: "cash",
+        bank_name: "",
+        masked_identifier: "",
+        opening_balance_paise: input.cash_opening_balance_paise,
+        opening_balance_at: input.opening_balance_at,
+        status: "active",
+        created_at: now,
+      },
+      ...input.bank_wallets.map((bw) => ({
+        wallet_id: randomUUID(),
+        user_id: userId,
+        name: bw.name,
+        type: bw.type,
+        bank_name: bw.bank_name,
+        masked_identifier: bw.masked_identifier,
+        opening_balance_paise: bw.opening_balance_paise,
+        opening_balance_at: input.opening_balance_at,
+        status: "active" as const,
+        created_at: now,
+      })),
+    ];
+
+    const budgets: BudgetRecord[] = [];
+    if (input.monthly_budget_paise && input.monthly_budget_paise > 0) {
+      budgets.push({
+        budget_id: randomUUID(),
+        user_id: userId,
+        category_id: "overall",
+        month: getIstMonthKey(new Date()),
+        limit_paise: input.monthly_budget_paise,
+        created_at: now,
+      });
+    }
+
+    // Existing debts recorded during onboarding must NOT alter wallet balances.
+    const contacts: ContactRecord[] = [];
+    const debts: DebtRecord[] = [];
+    for (const ed of input.existing_debts) {
+      let contact = contacts.find(
+        (c) => c.name.toLowerCase() === ed.person_name.trim().toLowerCase()
+      );
+      if (!contact) {
+        contact = {
+          contact_id: randomUUID(),
+          user_id: userId,
+          name: ed.person_name.trim(),
+          nickname: "",
+          note: ed.note,
+          status: "active",
+          created_at: now,
+        };
+        contacts.push(contact);
+      }
+      debts.push({
+        debt_id: randomUUID(),
+        user_id: userId,
+        contact_id: contact.contact_id,
+        direction: ed.direction,
+        original_amount_paise: ed.amount_paise,
+        opening_transaction_id: "onboarding",
+        due_at: "",
+        created_at: now,
+        status: "open",
+      });
+    }
+
+    // Ensure default categories exist if somehow absent
+    const hasCategories = snapshot.categories.some((c) => c.user_id === userId);
+    const categories = hasCategories ? [] : buildDefaultCategoriesForUser(userId);
+
+    await this.repo.commitMutation({
+      operation_id: input.operation_id,
+      user_id: userId,
+      action: "complete_onboarding",
+      resource_type: "User",
+      resource_id: userId,
+      updates: [
+        {
+          sheet: "Users",
+          idColumn: "user_id",
+          idValue: userId,
+          updates: { display_name: input.display_name },
+        },
+      ],
+      appends: {
+        wallets,
+        budgets,
+        contacts,
+        debts,
+        categories,
+        settings: [
+          {
+            user_id: userId,
+            setting_key: "onboarding_completed",
+            setting_value: "true",
+            updated_at: now,
+          },
+        ],
+      },
+    });
+
+    return { user_id: userId, wallets_created: wallets.length };
+  }
+
+  async createWallet(
+    userId: string,
+    input: {
+      operation_id: string;
+      name: string;
+      type: WalletRecord["type"];
+      bank_name: string;
+      masked_identifier: string;
+      opening_balance_paise: number;
+      opening_balance_at: string;
+    }
+  ): Promise<WalletRecord> {
+    if (input.type === "cash" && input.opening_balance_paise < 0) {
+      throw new DomainValidationError("Cash wallet opening balance cannot be negative");
+    }
+    const wallet: WalletRecord = {
+      wallet_id: randomUUID(),
+      user_id: userId,
+      name: input.name,
+      type: input.type,
+      bank_name: input.bank_name,
+      masked_identifier: input.masked_identifier,
+      opening_balance_paise: input.opening_balance_paise,
+      opening_balance_at: input.opening_balance_at,
+      status: "active",
+      created_at: nowUtcIso(),
+    };
+    await this.repo.commitMutation({
+      operation_id: input.operation_id,
+      user_id: userId,
+      action: "create_wallet",
+      resource_type: "Wallet",
+      resource_id: wallet.wallet_id,
+      appends: { wallets: [wallet] },
+    });
+    return wallet;
+  }
+
+  async updateWallet(
+    userId: string,
+    walletId: string,
+    input: {
+      operation_id: string;
+      name?: string;
+      bank_name?: string;
+      masked_identifier?: string;
+      opening_balance_paise?: number;
+      opening_balance_at?: string;
+      status?: "active" | "archived";
+    }
+  ): Promise<void> {
+    const snapshot = await this.repo.getSnapshot();
+    const wallet = snapshot.wallets.find(
+      (w) => w.wallet_id === walletId && w.user_id === userId
+    );
+    if (!wallet) throw new DomainNotFoundError("Wallet not found");
+
+    const updates: Record<string, string | number> = {};
+    if (input.name !== undefined) updates.name = input.name;
+    if (input.bank_name !== undefined) updates.bank_name = input.bank_name;
+    if (input.masked_identifier !== undefined) updates.masked_identifier = input.masked_identifier;
+    if (input.opening_balance_paise !== undefined) {
+      if (wallet.type === "cash" && input.opening_balance_paise < 0) {
+        throw new DomainValidationError("Cash wallet opening balance cannot be negative");
+      }
+      updates.opening_balance_paise = input.opening_balance_paise;
+    }
+    if (input.opening_balance_at !== undefined) {
+      updates.opening_balance_at = input.opening_balance_at;
+    }
+    if (input.status !== undefined) updates.status = input.status;
+
+    await this.repo.commitMutation({
+      operation_id: input.operation_id,
+      user_id: userId,
+      action: "update_wallet",
+      resource_type: "Wallet",
+      resource_id: walletId,
+      updates: [
+        {
+          sheet: "Wallets",
+          idColumn: "wallet_id",
+          idValue: walletId,
+          updates,
+        },
+      ],
+    });
+  }
+
+  async reconcileWallet(
+    userId: string,
+    walletId: string,
+    input: {
+      operation_id: string;
+      observed_balance_paise: number;
+      note: string;
+      reconciled_at?: string;
+    }
+  ): Promise<{ reconciliation: ReconciliationRecord; difference_paise: number }> {
+    const snapshot = await this.repo.getSnapshot();
+    const wallet = snapshot.wallets.find(
+      (w) => w.wallet_id === walletId && w.user_id === userId
+    );
+    if (!wallet) throw new DomainNotFoundError("Wallet not found");
+
+    if (wallet.type === "cash" && input.observed_balance_paise < 0) {
+      throw new DomainValidationError("Cash wallet balance cannot be negative");
+    }
+
+    const userTxs = snapshot.transactions.filter((t) => t.user_id === userId);
+    const userEntries = snapshot.ledgerEntries.filter((e) => e.user_id === userId);
+    const recorded = computeWalletBalancePaise(wallet, userTxs, userEntries);
+    const diff = input.observed_balance_paise - recorded;
+    const now = input.reconciled_at ?? nowUtcIso();
+
+    const appends: RepositoryMutation["appends"] = {};
+    let adjustmentTxId = "";
+
+    if (diff !== 0) {
+      adjustmentTxId = randomUUID();
+      const absDiff = Math.abs(diff);
+      const tx = buildNewTransactionRecord({
+        transactionId: adjustmentTxId,
+        userId,
+        operationId: input.operation_id,
+        type: "balance_adjustment",
+        amountPaise: absDiff,
+        sourceWalletId: diff < 0 ? walletId : "",
+        destinationWalletId: diff > 0 ? walletId : "",
+        paymentMethod: wallet.type === "cash" ? "cash" : "bank_transfer",
+        merchant: "Balance reconciliation",
+        note: input.note,
+        occurredAt: now,
+        source: "reconciliation",
+        createdAt: now,
+      });
+      const entries = buildLedgerEntriesForTransaction({
+        transactionId: adjustmentTxId,
+        userId,
+        type: "balance_adjustment",
+        amountPaise: absDiff,
+        sourceWalletId: tx.source_wallet_id,
+        destinationWalletId: tx.destination_wallet_id,
+        categoryId: "",
+        debtId: "",
+        createdAt: now,
+        makeId: randomUUID,
+      });
+      appends.transactions = [tx];
+      appends.ledgerEntries = entries;
+    }
+
+    const reconciliation: ReconciliationRecord = {
+      reconciliation_id: randomUUID(),
+      user_id: userId,
+      wallet_id: walletId,
+      recorded_balance_paise: recorded,
+      observed_balance_paise: input.observed_balance_paise,
+      difference_paise: diff,
+      adjustment_transaction_id: adjustmentTxId,
+      reconciled_at: now,
+    };
+    appends.reconciliations = [reconciliation];
+
+    await this.repo.commitMutation({
+      operation_id: input.operation_id,
+      user_id: userId,
+      action: "reconcile_wallet",
+      resource_type: "Reconciliation",
+      resource_id: reconciliation.reconciliation_id,
+      appends,
+    });
+
+    return { reconciliation, difference_paise: diff };
+  }
+
+  async createTransaction(
+    userId: string,
+    input: {
+      operation_id: string;
+      type: TransactionType;
+      amount_paise: number;
+      source_wallet_id: string;
+      destination_wallet_id: string;
+      category_id: string;
+      contact_id: string;
+      debt_id: string;
+      payment_method: PaymentMethod;
+      merchant: string;
+      note: string;
+      occurred_at: string;
+      external_reference?: string;
+      due_at?: string;
+    }
+  ): Promise<{ transaction: TransactionRecord; debt?: DebtRecord }> {
+    const snapshot = await this.repo.getSnapshot();
+    const userWallets = snapshot.wallets.filter(
+      (w) => w.user_id === userId && w.status === "active"
+    );
+    const userTxs = snapshot.transactions.filter((t) => t.user_id === userId);
+    const userEntries = snapshot.ledgerEntries.filter((e) => e.user_id === userId);
+
+    // Ownership checks
+    if (input.source_wallet_id && !userWallets.some((w) => w.wallet_id === input.source_wallet_id)) {
+      throw new DomainNotFoundError("Source wallet not found");
+    }
+    if (
+      input.destination_wallet_id &&
+      !userWallets.some((w) => w.wallet_id === input.destination_wallet_id)
+    ) {
+      throw new DomainNotFoundError("Destination wallet not found");
+    }
+
+    // Check external_reference duplicate if supplied
+    const extRef = input.external_reference?.trim() ?? "";
+    if (
+      extRef &&
+      userTxs.some(
+        (t) =>
+          isDisplayableTransaction(t) &&
+          t.external_reference.trim().toLowerCase() === extRef.toLowerCase() &&
+          t.amount_paise === input.amount_paise
+      )
+    ) {
+      throw new DomainConflictError(`Duplicate external reference "${extRef}"`);
+    }
+
+    const now = nowUtcIso();
+    const txId = randomUUID();
+    let debtId = input.debt_id;
+    let newDebt: DebtRecord | undefined;
+    let newSettlement: SettlementRecord | undefined;
+    const updates: RepositoryMutation["updates"] = [];
+
+    if (input.type === "lend" || input.type === "borrow") {
+      const contact = snapshot.contacts.find(
+        (c) => c.contact_id === input.contact_id && c.user_id === userId
+      );
+      if (!contact) throw new DomainNotFoundError("Person/contact not found");
+
+      debtId = randomUUID();
+      newDebt = {
+        debt_id: debtId,
+        user_id: userId,
+        contact_id: contact.contact_id,
+        direction: input.type === "lend" ? "lent" : "borrowed",
+        original_amount_paise: input.amount_paise,
+        opening_transaction_id: txId,
+        due_at: input.due_at ?? "",
+        created_at: now,
+        status: "open",
+      };
+    } else if (input.type === "repayment_received" || input.type === "debt_repayment") {
+      const debt = snapshot.debts.find(
+        (d) => d.debt_id === input.debt_id && d.user_id === userId
+      );
+      if (!debt) throw new DomainNotFoundError("Debt record not found");
+      if (input.type === "repayment_received" && debt.direction !== "lent") {
+        throw new DomainValidationError("Selected debt is not a receivable (lent) debt");
+      }
+      if (input.type === "debt_repayment" && debt.direction !== "borrowed") {
+        throw new DomainValidationError("Selected debt is not a payable (borrowed) debt");
+      }
+
+      const debtBal = computeDebtWithBalance(debt, snapshot);
+      if (input.amount_paise > debtBal.outstanding_paise) {
+        throw new DomainValidationError(
+          `Repayment exceeds outstanding balance (₹${(debtBal.outstanding_paise / 100).toFixed(2)})`
+        );
+      }
+
+      newSettlement = {
+        settlement_id: randomUUID(),
+        user_id: userId,
+        debt_id: debt.debt_id,
+        transaction_id: txId,
+        amount_paise: input.amount_paise,
+        settled_at: input.occurred_at,
+      };
+      const remainingAfter = debtBal.outstanding_paise - input.amount_paise;
+      updates.push({
+        sheet: "Debts",
+        idColumn: "debt_id",
+        idValue: debt.debt_id,
+        updates: { status: remainingAfter === 0 ? "settled" : "partial" },
+      });
+    }
+
+    const tx = buildNewTransactionRecord({
+      transactionId: txId,
+      userId,
+      operationId: input.operation_id,
+      type: input.type,
+      amountPaise: input.amount_paise,
+      sourceWalletId: input.source_wallet_id,
+      destinationWalletId: input.destination_wallet_id,
+      categoryId: input.category_id,
+      contactId: input.contact_id,
+      debtId,
+      paymentMethod: input.payment_method,
+      merchant: input.merchant,
+      note: input.note,
+      occurredAt: input.occurred_at,
+      source: "manual",
+      externalReference: extRef,
+      createdAt: now,
+    });
+
+    const entries = buildLedgerEntriesForTransaction({
+      transactionId: txId,
+      userId,
+      type: input.type,
+      amountPaise: input.amount_paise,
+      sourceWalletId: input.source_wallet_id,
+      destinationWalletId: input.destination_wallet_id,
+      categoryId: input.category_id,
+      debtId,
+      createdAt: now,
+      makeId: randomUUID,
+    });
+
+    try {
+      assertCashWalletNonNegative(userWallets, userTxs, userEntries, tx, entries);
+    } catch (err) {
+      throw new DomainValidationError(
+        err instanceof Error ? err.message : "Cash wallet cannot become negative"
+      );
+    }
+
+    await this.repo.commitMutation({
+      operation_id: input.operation_id,
+      user_id: userId,
+      action: `create_${input.type}`,
+      resource_type: "Transaction",
+      resource_id: txId,
+      updates,
+      appends: {
+        transactions: [tx],
+        ledgerEntries: entries,
+        debts: newDebt ? [newDebt] : undefined,
+        settlements: newSettlement ? [newSettlement] : undefined,
+      },
+    });
+
+    return { transaction: tx, debt: newDebt };
+  }
+
+  async voidTransaction(
+    userId: string,
+    transactionId: string,
+    operationId: string
+  ): Promise<{ reversal_transaction_id: string }> {
+    const snapshot = await this.repo.getSnapshot();
+    const tx = snapshot.transactions.find(
+      (t) => t.transaction_id === transactionId && t.user_id === userId
+    );
+    if (!tx) throw new DomainNotFoundError("Transaction not found");
+    if (tx.status === "voided" || tx.reversal_of) {
+      throw new DomainConflictError("Transaction is already voided");
+    }
+
+    const userWallets = snapshot.wallets.filter((w) => w.user_id === userId);
+    const userTxs = snapshot.transactions.filter((t) => t.user_id === userId);
+    const userEntries = snapshot.ledgerEntries.filter((e) => e.user_id === userId);
+
+    const updates: RepositoryMutation["updates"] = [
+      {
+        sheet: "Transactions",
+        idColumn: "transaction_id",
+        idValue: tx.transaction_id,
+        updates: { status: "voided" },
+      },
+    ];
+
+    // Protect debt integrity: block voiding an opening lend/borrow if active repayments exist
+    if (tx.type === "lend" || tx.type === "borrow") {
+      const debt = snapshot.debts.find(
+        (d) => d.opening_transaction_id === tx.transaction_id && d.user_id === userId
+      );
+      if (debt) {
+        const postedTxIds = new Set(
+          userTxs.filter(isDisplayableTransaction).map((t) => t.transaction_id)
+        );
+        const hasActiveSettlements = snapshot.settlements.some(
+          (s) =>
+            s.user_id === userId &&
+            s.debt_id === debt.debt_id &&
+            postedTxIds.has(s.transaction_id)
+        );
+        if (hasActiveSettlements) {
+          throw new DomainConflictError(
+            "Cannot void a debt transaction that has dependent repayments. Void the repayments first."
+          );
+        }
+        updates.push({
+          sheet: "Debts",
+          idColumn: "debt_id",
+          idValue: debt.debt_id,
+          updates: { status: "voided" },
+        });
+      }
+    }
+
+    // If voiding a repayment, update the parent debt's status
+    if (tx.type === "repayment_received" || tx.type === "debt_repayment") {
+      const debt = snapshot.debts.find(
+        (d) => d.debt_id === tx.debt_id && d.user_id === userId
+      );
+      if (debt) {
+        const simulatedSnapshot: DatabaseSnapshot = {
+          ...snapshot,
+          transactions: snapshot.transactions.map((t) =>
+            t.transaction_id === tx.transaction_id ? { ...t, status: "voided" } : t
+          ),
+        };
+        const nextDebtBal = computeDebtWithBalance(debt, simulatedSnapshot);
+        updates.push({
+          sheet: "Debts",
+          idColumn: "debt_id",
+          idValue: debt.debt_id,
+          updates: { status: nextDebtBal.status },
+        });
+      }
+    }
+
+    const origEntries = userEntries.filter((e) => e.transaction_id === tx.transaction_id);
+    const now = nowUtcIso();
+    const reversalId = randomUUID();
+    const reversalTx = buildNewTransactionRecord({
+      transactionId: reversalId,
+      userId,
+      operationId,
+      type: tx.type,
+      amountPaise: tx.amount_paise,
+      sourceWalletId: tx.source_wallet_id,
+      destinationWalletId: tx.destination_wallet_id,
+      categoryId: tx.category_id,
+      contactId: tx.contact_id,
+      debtId: tx.debt_id,
+      paymentMethod: tx.payment_method,
+      merchant: tx.merchant,
+      note: `Void reversal of ${tx.transaction_id}`,
+      occurredAt: tx.occurred_at, // Preserve original timestamp so opening_balance_at cutoff aligns
+      source: tx.source,
+      externalReference: "",
+      importBatchId: tx.import_batch_id,
+      reversalOf: tx.transaction_id,
+      createdAt: now,
+    });
+    const reversalEntries = buildReversalLedgerEntries(origEntries, reversalId, now, randomUUID);
+
+    try {
+      assertCashWalletNonNegative(userWallets, userTxs, userEntries, reversalTx, reversalEntries);
+    } catch (err) {
+      throw new DomainValidationError(
+        err instanceof Error ? err.message : "Voiding would make cash wallet negative"
+      );
+    }
+
+    await this.repo.commitMutation({
+      operation_id: operationId,
+      user_id: userId,
+      action: "void_transaction",
+      resource_type: "Transaction",
+      resource_id: tx.transaction_id,
+      updates,
+      appends: {
+        transactions: [reversalTx],
+        ledgerEntries: reversalEntries,
+      },
+    });
+
+    return { reversal_transaction_id: reversalId };
+  }
+
+  /**
+   * Atomically corrects a transaction by reversing the original and posting the corrected replacement
+   * inside a single serialized Apps Script / repository mutation.
+   */
+  async correctTransaction(
+    userId: string,
+    transactionId: string,
+    input: {
+      operation_id: string;
+      type?: TransactionType;
+      amount_paise?: number;
+      source_wallet_id?: string;
+      destination_wallet_id?: string;
+      category_id?: string;
+      payment_method?: PaymentMethod;
+      merchant?: string;
+      note?: string;
+      occurred_at?: string;
+    }
+  ): Promise<{ transaction: TransactionRecord }> {
+    const snapshot = await this.repo.getSnapshot();
+    const orig = snapshot.transactions.find(
+      (t) => t.transaction_id === transactionId && t.user_id === userId
+    );
+    if (!orig) throw new DomainNotFoundError("Transaction not found");
+    if (orig.status === "voided" || orig.reversal_of) {
+      throw new DomainConflictError("Cannot edit a voided transaction");
+    }
+    if (
+      orig.type === "lend" ||
+      orig.type === "borrow" ||
+      orig.type === "repayment_received" ||
+      orig.type === "debt_repayment"
+    ) {
+      throw new DomainValidationError(
+        "Debt transactions should be voided and re-recorded from the People ledger to preserve settlement integrity"
+      );
+    }
+
+    const userWallets = snapshot.wallets.filter(
+      (w) => w.user_id === userId && w.status === "active"
+    );
+    const userTxs = snapshot.transactions.filter((t) => t.user_id === userId);
+    const userEntries = snapshot.ledgerEntries.filter((e) => e.user_id === userId);
+
+    const nextType = input.type ?? orig.type;
+    const nextAmount = input.amount_paise ?? orig.amount_paise;
+    const nextSourceWallet = input.source_wallet_id ?? orig.source_wallet_id;
+    const nextDestWallet = input.destination_wallet_id ?? orig.destination_wallet_id;
+    const nextCategory = input.category_id ?? orig.category_id;
+    const nextMethod = input.payment_method ?? orig.payment_method;
+    const nextMerchant = input.merchant ?? orig.merchant;
+    const nextNote = input.note ?? orig.note;
+    const nextOccurredAt = input.occurred_at ?? orig.occurred_at;
+
+    if (nextSourceWallet && !userWallets.some((w) => w.wallet_id === nextSourceWallet)) {
+      throw new DomainNotFoundError("Source wallet not found");
+    }
+    if (nextDestWallet && !userWallets.some((w) => w.wallet_id === nextDestWallet)) {
+      throw new DomainNotFoundError("Destination wallet not found");
+    }
+
+    const now = nowUtcIso();
+    const origEntries = userEntries.filter((e) => e.transaction_id === orig.transaction_id);
+    const reversalId = randomUUID();
+    const reversalTx = buildNewTransactionRecord({
+      transactionId: reversalId,
+      userId,
+      operationId: `${input.operation_id}_rev`,
+      type: orig.type,
+      amountPaise: orig.amount_paise,
+      sourceWalletId: orig.source_wallet_id,
+      destinationWalletId: orig.destination_wallet_id,
+      categoryId: orig.category_id,
+      paymentMethod: orig.payment_method,
+      merchant: orig.merchant,
+      note: `Correction reversal of ${orig.transaction_id}`,
+      occurredAt: orig.occurred_at,
+      source: orig.source,
+      reversalOf: orig.transaction_id,
+      createdAt: now,
+    });
+    const reversalEntries = buildReversalLedgerEntries(origEntries, reversalId, now, randomUUID);
+
+    const replacementId = randomUUID();
+    const replacementTx = buildNewTransactionRecord({
+      transactionId: replacementId,
+      userId,
+      operationId: input.operation_id,
+      type: nextType,
+      amountPaise: nextAmount,
+      sourceWalletId: nextSourceWallet,
+      destinationWalletId: nextDestWallet,
+      categoryId: nextCategory,
+      paymentMethod: nextMethod,
+      merchant: nextMerchant,
+      note: nextNote,
+      occurredAt: nextOccurredAt,
+      source: orig.source,
+      externalReference: orig.external_reference,
+      importBatchId: orig.import_batch_id,
+      createdAt: now,
+    });
+    const replacementEntries = buildLedgerEntriesForTransaction({
+      transactionId: replacementId,
+      userId,
+      type: nextType,
+      amountPaise: nextAmount,
+      sourceWalletId: nextSourceWallet,
+      destinationWalletId: nextDestWallet,
+      categoryId: nextCategory,
+      debtId: "",
+      createdAt: now,
+      makeId: randomUUID,
+    });
+
+    // Check combined effect on cash wallets
+    const txsWithReversal = [...userTxs, reversalTx];
+    const entriesWithReversal = [...userEntries, ...reversalEntries];
+    try {
+      assertCashWalletNonNegative(
+        userWallets,
+        txsWithReversal,
+        entriesWithReversal,
+        replacementTx,
+        replacementEntries
+      );
+    } catch (err) {
+      throw new DomainValidationError(
+        err instanceof Error ? err.message : "Cash wallet cannot become negative"
+      );
+    }
+
+    await this.repo.commitMutation({
+      operation_id: input.operation_id,
+      user_id: userId,
+      action: "correct_transaction",
+      resource_type: "Transaction",
+      resource_id: replacementId,
+      updates: [
+        {
+          sheet: "Transactions",
+          idColumn: "transaction_id",
+          idValue: orig.transaction_id,
+          updates: { status: "voided" },
+        },
+      ],
+      appends: {
+        transactions: [reversalTx, replacementTx],
+        ledgerEntries: [...reversalEntries, ...replacementEntries],
+      },
+    });
+
+    return { transaction: replacementTx };
+  }
+
+  async createContact(
+    userId: string,
+    input: { operation_id: string; name: string; nickname: string; note: string }
+  ): Promise<ContactRecord> {
+    const contact: ContactRecord = {
+      contact_id: randomUUID(),
+      user_id: userId,
+      name: input.name,
+      nickname: input.nickname,
+      note: input.note,
+      status: "active",
+      created_at: nowUtcIso(),
+    };
+    await this.repo.commitMutation({
+      operation_id: input.operation_id,
+      user_id: userId,
+      action: "create_contact",
+      resource_type: "Contact",
+      resource_id: contact.contact_id,
+      appends: { contacts: [contact] },
+    });
+    return contact;
+  }
+
+  async createDebt(
+    userId: string,
+    input: {
+      operation_id: string;
+      contact_id: string;
+      direction: "lent" | "borrowed";
+      amount_paise: number;
+      wallet_id: string;
+      payment_method: PaymentMethod;
+      occurred_at: string;
+      due_at: string;
+      note: string;
+      is_opening_balance: boolean;
+    }
+  ): Promise<{ debt: DebtRecord; transaction?: TransactionRecord }> {
+    if (input.is_opening_balance) {
+      const snapshot = await this.repo.getSnapshot();
+      const contact = snapshot.contacts.find(
+        (c) => c.contact_id === input.contact_id && c.user_id === userId
+      );
+      if (!contact) throw new DomainNotFoundError("Person not found");
+
+      const debt: DebtRecord = {
+        debt_id: randomUUID(),
+        user_id: userId,
+        contact_id: contact.contact_id,
+        direction: input.direction,
+        original_amount_paise: input.amount_paise,
+        opening_transaction_id: "onboarding",
+        due_at: input.due_at,
+        created_at: nowUtcIso(),
+        status: "open",
+      };
+      await this.repo.commitMutation({
+        operation_id: input.operation_id,
+        user_id: userId,
+        action: "create_opening_debt",
+        resource_type: "Debt",
+        resource_id: debt.debt_id,
+        appends: { debts: [debt] },
+      });
+      return { debt };
+    }
+
+    if (!input.wallet_id) {
+      throw new DomainValidationError("Wallet is required for lending or borrowing");
+    }
+
+    const res = await this.createTransaction(userId, {
+      operation_id: input.operation_id,
+      type: input.direction === "lent" ? "lend" : "borrow",
+      amount_paise: input.amount_paise,
+      source_wallet_id: input.direction === "lent" ? input.wallet_id : "",
+      destination_wallet_id: input.direction === "borrowed" ? input.wallet_id : "",
+      category_id: "",
+      contact_id: input.contact_id,
+      debt_id: "",
+      payment_method: input.payment_method,
+      merchant: "",
+      note: input.note,
+      occurred_at: input.occurred_at,
+      due_at: input.due_at,
+    });
+    return { debt: res.debt!, transaction: res.transaction };
+  }
+
+  async settleDebt(
+    userId: string,
+    debtId: string,
+    input: {
+      operation_id: string;
+      amount_paise: number;
+      wallet_id: string;
+      payment_method: PaymentMethod;
+      occurred_at: string;
+      note: string;
+    }
+  ): Promise<{ transaction: TransactionRecord }> {
+    const snapshot = await this.repo.getSnapshot();
+    const debt = snapshot.debts.find((d) => d.debt_id === debtId && d.user_id === userId);
+    if (!debt) throw new DomainNotFoundError("Debt not found");
+
+    const type: TransactionType =
+      debt.direction === "lent" ? "repayment_received" : "debt_repayment";
+
+    const res = await this.createTransaction(userId, {
+      operation_id: input.operation_id,
+      type,
+      amount_paise: input.amount_paise,
+      source_wallet_id: type === "debt_repayment" ? input.wallet_id : "",
+      destination_wallet_id: type === "repayment_received" ? input.wallet_id : "",
+      category_id: "",
+      contact_id: debt.contact_id,
+      debt_id: debt.debt_id,
+      payment_method: input.payment_method,
+      merchant: "",
+      note: input.note,
+      occurred_at: input.occurred_at,
+    });
+
+    return { transaction: res.transaction };
+  }
+
+  async commitImportBatch(
+    userId: string,
+    input: {
+      operation_id: string;
+      file_fingerprint: string;
+      period_start: string;
+      period_end: string;
+      parser_version: string;
+      rows: Array<{
+        client_row_id: string;
+        occurred_at: string;
+        amount_paise: number;
+        direction: "debit" | "credit";
+        type: TransactionType;
+        merchant: string;
+        status: "completed" | "failed" | "pending";
+        external_reference: string;
+        wallet_id: string;
+        destination_wallet_id: string;
+        category_id: string;
+        payment_method: PaymentMethod;
+        note: string;
+        link_transaction_id: string;
+        skip: boolean;
+        learn_merchant_rule: boolean;
+      }>;
+    }
+  ): Promise<{
+    batch: ImportBatchRecord;
+    imported_count: number;
+    skipped_count: number;
+    linked_count: number;
+    net_impact_paise: number;
+  }> {
+    const snapshot = await this.repo.getSnapshot();
+    const userWallets = snapshot.wallets.filter(
+      (w) => w.user_id === userId && w.status === "active"
+    );
+    const userTxs = snapshot.transactions.filter((t) => t.user_id === userId);
+    const userEntries = snapshot.ledgerEntries.filter((e) => e.user_id === userId);
+    const existingRefs = new Set(
+      userTxs
+        .filter((t) => isDisplayableTransaction(t) && t.external_reference.trim() !== "")
+        .map((t) => t.external_reference.trim().toLowerCase())
+    );
+
+    const now = nowUtcIso();
+    const batchId = randomUUID();
+    const newTxs: TransactionRecord[] = [];
+    const newEntries: LedgerEntryRecord[] = [];
+    const newRules: MerchantRuleRecord[] = [];
+    const updates: RepositoryMutation["updates"] = [];
+
+    let importedCount = 0;
+    let skippedCount = 0;
+    let linkedCount = 0;
+    let netImpactPaise = 0;
+
+    let runningTxs = [...userTxs];
+    let runningEntries = [...userEntries];
+
+    for (const row of input.rows) {
+      if (row.skip || row.status !== "completed") {
+        skippedCount++;
+        continue;
+      }
+
+      // Link to an existing manual transaction without double-counting balance
+      if (row.link_transaction_id) {
+        const manualTx = userTxs.find(
+          (t) =>
+            t.transaction_id === row.link_transaction_id &&
+            t.user_id === userId &&
+            isDisplayableTransaction(t)
+        );
+        if (!manualTx) {
+          throw new DomainNotFoundError(
+            `Linked manual transaction ${row.link_transaction_id} not found`
+          );
+        }
+        updates.push({
+          sheet: "Transactions",
+          idColumn: "transaction_id",
+          idValue: manualTx.transaction_id,
+          updates: {
+            external_reference: row.external_reference || manualTx.external_reference,
+            import_batch_id: batchId,
+          },
+        });
+        linkedCount++;
+        continue;
+      }
+
+      const refLower = row.external_reference.trim().toLowerCase();
+      if (refLower && existingRefs.has(refLower)) {
+        skippedCount++;
+        continue;
+      }
+      if (refLower) existingRefs.add(refLower);
+
+      if (!row.wallet_id || !userWallets.some((w) => w.wallet_id === row.wallet_id)) {
+        throw new DomainValidationError(
+          `Select a valid wallet for "${row.merchant || row.client_row_id}"`
+        );
+      }
+
+      if (
+        row.type === "lend" ||
+        row.type === "borrow" ||
+        row.type === "repayment_received" ||
+        row.type === "debt_repayment"
+      ) {
+        throw new DomainValidationError(
+          `Debt actions for "${row.merchant}" must be recorded via People after reviewing`
+        );
+      }
+
+      const isDebit = row.type === "expense" || row.type === "transfer";
+      const sourceWalletId = isDebit ? row.wallet_id : "";
+      const destWalletId =
+        row.type === "transfer"
+          ? row.destination_wallet_id
+          : isDebit
+          ? ""
+          : row.wallet_id;
+
+      const txId = randomUUID();
+      const tx = buildNewTransactionRecord({
+        transactionId: txId,
+        userId,
+        operationId: `${input.operation_id}_${row.client_row_id}`,
+        type: row.type,
+        amountPaise: row.amount_paise,
+        sourceWalletId,
+        destinationWalletId: destWalletId,
+        categoryId: row.category_id || "uncategorized",
+        paymentMethod: row.payment_method,
+        merchant: row.merchant,
+        note: row.note,
+        occurredAt: row.occurred_at,
+        source: "pdf_import",
+        externalReference: row.external_reference,
+        importBatchId: batchId,
+        createdAt: now,
+      });
+
+      const entries = buildLedgerEntriesForTransaction({
+        transactionId: txId,
+        userId,
+        type: row.type,
+        amountPaise: row.amount_paise,
+        sourceWalletId,
+        destinationWalletId: destWalletId,
+        categoryId: tx.category_id,
+        debtId: "",
+        createdAt: now,
+        makeId: randomUUID,
+      });
+
+      try {
+        assertCashWalletNonNegative(userWallets, runningTxs, runningEntries, tx, entries);
+      } catch (err) {
+        throw new DomainValidationError(
+          err instanceof Error ? err.message : "Cash wallet cannot become negative"
+        );
+      }
+
+      runningTxs = [...runningTxs, tx];
+      runningEntries = [...runningEntries, ...entries];
+      newTxs.push(tx);
+      newEntries.push(...entries);
+      importedCount++;
+
+      // Net wallet movement only if transaction falls at/after wallet opening_balance_at
+      for (const e of entries) {
+        if (e.account_type !== "wallet") continue;
+        const w = userWallets.find((uw) => uw.wallet_id === e.account_id);
+        if (w && Date.parse(tx.occurred_at) >= Date.parse(w.opening_balance_at)) {
+          netImpactPaise += e.signed_amount_paise;
+        }
+      }
+
+      // Learn merchant rule if requested
+      if (row.learn_merchant_rule && row.category_id && row.merchant) {
+        const norm = normalizeMerchantKey(row.merchant);
+        if (norm) {
+          const existingRule = snapshot.merchantRules.find(
+            (r) => r.user_id === userId && r.normalized_merchant === norm
+          );
+          if (existingRule) {
+            updates.push({
+              sheet: "MerchantRules",
+              idColumn: "rule_id",
+              idValue: existingRule.rule_id,
+              updates: { category_id: row.category_id, updated_at: now },
+            });
+          } else if (!newRules.some((r) => r.normalized_merchant === norm)) {
+            newRules.push({
+              rule_id: randomUUID(),
+              user_id: userId,
+              normalized_merchant: norm,
+              category_id: row.category_id,
+              updated_at: now,
+            });
+          }
+        }
+      }
+    }
+
+    const batch: ImportBatchRecord = {
+      batch_id: batchId,
+      user_id: userId,
+      file_fingerprint: input.file_fingerprint,
+      period_start: input.period_start,
+      period_end: input.period_end,
+      imported_count: importedCount,
+      skipped_count: skippedCount,
+      parser_version: input.parser_version,
+      created_at: now,
+      status: "committed",
+    };
+
+    await this.repo.commitMutation({
+      operation_id: input.operation_id,
+      user_id: userId,
+      action: "commit_import_batch",
+      resource_type: "ImportBatch",
+      resource_id: batchId,
+      updates,
+      appends: {
+        importBatches: [batch],
+        transactions: newTxs,
+        ledgerEntries: newEntries,
+        merchantRules: newRules,
+      },
+    });
+
+    return {
+      batch,
+      imported_count: importedCount,
+      skipped_count: skippedCount,
+      linked_count: linkedCount,
+      net_impact_paise: netImpactPaise,
+    };
+  }
+
+  async reverseImportBatch(
+    userId: string,
+    batchId: string,
+    operationId: string
+  ): Promise<{ reversed_count: number }> {
+    const snapshot = await this.repo.getSnapshot();
+    const batch = snapshot.importBatches.find(
+      (b) => b.batch_id === batchId && b.user_id === userId
+    );
+    if (!batch) throw new DomainNotFoundError("Import batch not found");
+    if (batch.status === "reversed") {
+      throw new DomainConflictError("Import batch has already been reversed");
+    }
+
+    const batchTxs = snapshot.transactions.filter(
+      (t) =>
+        t.user_id === userId &&
+        t.import_batch_id === batchId &&
+        isDisplayableTransaction(t)
+    );
+
+    // Protect linked manual records & debt records
+    const toReverse = batchTxs.filter((t) => t.source === "pdf_import");
+    const hasDependentDebts = toReverse.some((t) => {
+      if (t.type !== "lend" && t.type !== "borrow") return false;
+      const debt = snapshot.debts.find((d) => d.opening_transaction_id === t.transaction_id);
+      if (!debt) return false;
+      return snapshot.settlements.some((s) => s.debt_id === debt.debt_id);
+    });
+    if (hasDependentDebts) {
+      throw new DomainConflictError(
+        "Batch contains debt records with dependent settlements and cannot be reversed automatically"
+      );
+    }
+
+    const now = nowUtcIso();
+    const updates: RepositoryMutation["updates"] = [
+      {
+        sheet: "ImportBatches",
+        idColumn: "batch_id",
+        idValue: batchId,
+        updates: { status: "reversed" },
+      },
+    ];
+    const reversalTxs: TransactionRecord[] = [];
+    const reversalEntries: LedgerEntryRecord[] = [];
+
+    for (const tx of toReverse) {
+      updates.push({
+        sheet: "Transactions",
+        idColumn: "transaction_id",
+        idValue: tx.transaction_id,
+        updates: { status: "voided" },
+      });
+      const origEntries = snapshot.ledgerEntries.filter(
+        (e) => e.transaction_id === tx.transaction_id
+      );
+      const revId = randomUUID();
+      reversalTxs.push(
+        buildNewTransactionRecord({
+          transactionId: revId,
+          userId,
+          operationId: `${operationId}_${tx.transaction_id}`,
+          type: tx.type,
+          amountPaise: tx.amount_paise,
+          sourceWalletId: tx.source_wallet_id,
+          destinationWalletId: tx.destination_wallet_id,
+          categoryId: tx.category_id,
+          paymentMethod: tx.payment_method,
+          merchant: tx.merchant,
+          note: `Batch reversal ${batchId}`,
+          occurredAt: tx.occurred_at,
+          source: "pdf_import",
+          importBatchId: batchId,
+          reversalOf: tx.transaction_id,
+          createdAt: now,
+        })
+      );
+      reversalEntries.push(
+        ...buildReversalLedgerEntries(origEntries, revId, now, randomUUID)
+      );
+    }
+
+    // Unlink any manually created records that were merely tagged with this batch
+    for (const linked of batchTxs.filter((t) => t.source !== "pdf_import")) {
+      updates.push({
+        sheet: "Transactions",
+        idColumn: "transaction_id",
+        idValue: linked.transaction_id,
+        updates: { import_batch_id: "" },
+      });
+    }
+
+    await this.repo.commitMutation({
+      operation_id: operationId,
+      user_id: userId,
+      action: "reverse_import_batch",
+      resource_type: "ImportBatch",
+      resource_id: batchId,
+      updates,
+      appends: {
+        transactions: reversalTxs,
+        ledgerEntries: reversalEntries,
+      },
+    });
+
+    return { reversed_count: toReverse.length };
+  }
+
+  async upsertBudget(
+    userId: string,
+    input: { operation_id: string; category_id: string; month: string; limit_paise: number }
+  ): Promise<BudgetRecord> {
+    const snapshot = await this.repo.getSnapshot();
+    const existing = snapshot.budgets.find(
+      (b) =>
+        b.user_id === userId &&
+        b.category_id === input.category_id &&
+        b.month === input.month
+    );
+    if (existing) {
+      await this.repo.commitMutation({
+        operation_id: input.operation_id,
+        user_id: userId,
+        action: "update_budget",
+        resource_type: "Budget",
+        resource_id: existing.budget_id,
+        updates: [
+          {
+            sheet: "Budgets",
+            idColumn: "budget_id",
+            idValue: existing.budget_id,
+            updates: { limit_paise: input.limit_paise },
+          },
+        ],
+      });
+      return { ...existing, limit_paise: input.limit_paise };
+    }
+
+    const budget: BudgetRecord = {
+      budget_id: randomUUID(),
+      user_id: userId,
+      category_id: input.category_id,
+      month: input.month,
+      limit_paise: input.limit_paise,
+      created_at: nowUtcIso(),
+    };
+    await this.repo.commitMutation({
+      operation_id: input.operation_id,
+      user_id: userId,
+      action: "create_budget",
+      resource_type: "Budget",
+      resource_id: budget.budget_id,
+      appends: { budgets: [budget] },
+    });
+    return budget;
+  }
+
+  async createCategory(
+    userId: string,
+    input: {
+      operation_id: string;
+      name: string;
+      type: "expense" | "income";
+      icon: string;
+      colour: string;
+    }
+  ): Promise<CategoryRecord> {
+    const category: CategoryRecord = {
+      category_id: randomUUID(),
+      user_id: userId,
+      name: input.name,
+      type: input.type,
+      icon: input.icon,
+      colour: input.colour,
+      status: "active",
+    };
+    await this.repo.commitMutation({
+      operation_id: input.operation_id,
+      user_id: userId,
+      action: "create_category",
+      resource_type: "Category",
+      resource_id: category.category_id,
+      appends: { categories: [category] },
+    });
+    return category;
+  }
+
+  async getWalletsWithBalances(userId: string) {
+    const snapshot = await this.repo.getSnapshot();
+    return computeWalletsWithBalances(snapshot, userId);
+  }
+
+  async getContactSummaries(userId: string) {
+    const snapshot = await this.repo.getSnapshot();
+    return computeContactSummaries(snapshot, userId);
+  }
+}

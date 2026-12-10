@@ -1,0 +1,464 @@
+"use client";
+
+import { useState } from "react";
+import Link from "next/link";
+import { useQuery } from "@tanstack/react-query";
+import {
+  ArrowDownLeft,
+  ArrowLeftRight,
+  ArrowUpRight,
+  Eye,
+  EyeOff,
+  FileUp,
+  HandCoins,
+  Plus,
+  RefreshCw,
+  Settings,
+  Wallet as WalletIcon,
+} from "lucide-react";
+import {
+  BalanceCard,
+  Button,
+  Card,
+  EmptyState,
+  SkeletonCard,
+  StatusPill,
+} from "@/components/ui/primitives";
+import { apiFetch } from "@/lib/utils/api-client";
+import { formatIstDate, getIstMonthKey } from "@/lib/utils/dates";
+import { formatPaiseToInr } from "@/lib/utils/money";
+import {
+  isCreditDirection,
+  isDebitDirection,
+  PAYMENT_METHOD_LABELS,
+  TRANSACTION_TYPE_LABELS,
+} from "@/components/transactions/tx-helpers";
+import type {
+  CategoryRecord,
+  ContactRecord,
+  TransactionRecord,
+  UserRecord,
+  WalletWithBalance,
+} from "@/types/domain";
+import type { BudgetUtilization } from "@/domain/budgets/engine";
+
+interface DashboardResponse {
+  user: UserRecord;
+  month: string;
+  balances: {
+    available_balance_paise: number;
+    cash_balance_paise: number;
+    bank_balance_paise: number;
+    net_financial_position_paise: number;
+  };
+  debts: {
+    total_receivable_paise: number;
+    total_payable_paise: number;
+  };
+  monthly_summary: {
+    income_paise: number;
+    net_expense_paise: number;
+    surplus_paise: number;
+  };
+  budget: BudgetUtilization | null;
+  safe_to_spend: {
+    daily_estimate_paise: number;
+    days_remaining: number;
+    basis: string;
+  };
+  wallets: WalletWithBalance[];
+  categories: CategoryRecord[];
+  contacts: ContactRecord[];
+  recent_transactions: TransactionRecord[];
+  last_transaction: TransactionRecord | null;
+}
+
+export default function DashboardPage() {
+  const [month, setMonth] = useState(() => getIstMonthKey(new Date()));
+  const [hideBalances, setHideBalances] = useState(false);
+
+  const { data, isLoading, error, refetch } = useQuery({
+    queryKey: ["dashboard", month],
+    queryFn: () => apiFetch<DashboardResponse>(`/api/dashboard?month=${month}`),
+  });
+
+  if (isLoading) {
+    return (
+      <div className="space-y-4">
+        <SkeletonCard className="h-48" />
+        <div className="grid gap-4 sm:grid-cols-2">
+          <SkeletonCard />
+          <SkeletonCard />
+        </div>
+      </div>
+    );
+  }
+
+  if (error || !data) {
+    return (
+      <EmptyState
+        icon={<WalletIcon className="h-6 w-6" />}
+        title="Could not load dashboard"
+        description={
+          error instanceof Error ? error.message : "Please check your connection and try again."
+        }
+        action={
+          <Button onClick={() => refetch()}>
+            <RefreshCw className="h-4 w-4" />
+            <span>Retry</span>
+          </Button>
+        }
+      />
+    );
+  }
+
+  const categoryMap = new Map(data.categories.map((c) => [c.category_id, c.name]));
+  const contactMap = new Map(data.contacts.map((c) => [c.contact_id, c.name]));
+  const hasReconciliationWarning = data.wallets.some((w) => w.reconciliation_warning);
+
+  return (
+    <div className="space-y-5">
+      {/* Header */}
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <p className="text-xs font-medium text-[#737373]">Welcome back</p>
+          <h1 className="text-2xl font-semibold tracking-tight text-[#171717]">
+            {data.user.display_name}
+          </h1>
+        </div>
+        <div className="flex items-center gap-2">
+          <input
+            type="month"
+            aria-label="Select month"
+            value={month}
+            onChange={(e) => setMonth(e.target.value)}
+            className="min-h-[44px] rounded-full border border-[#DDDDDD] bg-white px-4 text-xs font-medium text-[#171717] focus:border-[#202123] focus:outline-none"
+          />
+          <Link
+            href="/settings"
+            aria-label="Settings"
+            className="flex h-11 w-11 items-center justify-center rounded-full border border-[#DDDDDD] bg-white text-[#171717] hover:bg-[#F7F7F7]"
+          >
+            <Settings className="h-4 w-4" />
+          </Link>
+        </div>
+      </header>
+
+      {hasReconciliationWarning && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[20px] border border-[#DF9B52]/40 bg-[#DF9B52]/10 px-4 py-3 text-xs text-[#9C5B16]">
+          <span>
+            One or more bank wallets show a negative recorded balance. Import missing statements or reconcile.
+          </span>
+          <Link href="/wallets" className="font-semibold underline">
+            Review wallets
+          </Link>
+        </div>
+      )}
+
+      {/* Main Grid */}
+      <div className="grid gap-4 lg:grid-cols-12">
+        {/* Primary Balance Card */}
+        <BalanceCard className="lg:col-span-7">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-white/70">
+              Available balance
+            </span>
+            <button
+              type="button"
+              onClick={() => setHideBalances((prev) => !prev)}
+              aria-label={hideBalances ? "Show balances" : "Hide balances"}
+              className="flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-white transition-colors hover:bg-white/20"
+            >
+              {hideBalances ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4" />}
+            </button>
+          </div>
+
+          <p className="mt-2 text-[38px] font-semibold leading-none tracking-tight tabular-nums">
+            {formatPaiseToInr(data.balances.available_balance_paise, {
+              mask: hideBalances,
+            })}
+          </p>
+
+          <div className="mt-6 grid grid-cols-2 gap-4 border-t border-white/10 pt-4">
+            <div>
+              <span className="block text-xs text-white/65">Cash in hand</span>
+              <span className="mt-1 block text-lg font-medium tabular-nums">
+                {formatPaiseToInr(data.balances.cash_balance_paise, {
+                  mask: hideBalances,
+                })}
+              </span>
+            </div>
+            <div>
+              <span className="block text-xs text-white/65">Bank &amp; digital</span>
+              <span className="mt-1 block text-lg font-medium tabular-nums">
+                {formatPaiseToInr(data.balances.bank_balance_paise, {
+                  mask: hideBalances,
+                })}
+              </span>
+            </div>
+          </div>
+
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-white/10 px-4 py-2.5 text-xs">
+            <span className="text-white/75">Net position (incl. debts)</span>
+            <span className="font-semibold tabular-nums">
+              {formatPaiseToInr(data.balances.net_financial_position_paise, {
+                mask: hideBalances,
+              })}
+            </span>
+          </div>
+
+          {data.last_transaction && (
+            <p className="mt-3 text-[11px] text-white/60">
+              Last recorded:{" "}
+              {data.last_transaction.merchant ||
+                TRANSACTION_TYPE_LABELS[data.last_transaction.type]}{" "}
+              •{" "}
+              {formatPaiseToInr(data.last_transaction.amount_paise, {
+                mask: hideBalances,
+              })}
+            </p>
+          )}
+        </BalanceCard>
+
+        {/* Quick & Secondary Actions */}
+        <Card className="flex flex-col justify-between gap-4 lg:col-span-5">
+          <div>
+            <h2 className="text-sm font-semibold text-[#171717]">Quick actions</h2>
+            <div className="mt-3 grid grid-cols-2 gap-2.5">
+              <Link
+                href="/transactions/new?type=expense"
+                className="flex min-h-[44px] items-center justify-center gap-2 rounded-full bg-[#202123] px-4 text-xs font-medium text-white hover:bg-[#101010]"
+              >
+                <ArrowUpRight className="h-4 w-4" />
+                <span>Add expense</span>
+              </Link>
+              <Link
+                href="/transactions/new?type=income"
+                className="flex min-h-[44px] items-center justify-center gap-2 rounded-full border border-[#DDDDDD] bg-white px-4 text-xs font-medium text-[#171717] hover:bg-[#F7F7F7]"
+              >
+                <ArrowDownLeft className="h-4 w-4 text-[#3E7E26]" />
+                <span>Add income</span>
+              </Link>
+              <Link
+                href="/transactions/new?type=lend"
+                className="flex min-h-[44px] items-center justify-center gap-2 rounded-full border border-[#DDDDDD] bg-white px-4 text-xs font-medium text-[#171717] hover:bg-[#F7F7F7]"
+              >
+                <HandCoins className="h-4 w-4" />
+                <span>Lend money</span>
+              </Link>
+              <Link
+                href="/transactions/new?type=borrow"
+                className="flex min-h-[44px] items-center justify-center gap-2 rounded-full border border-[#DDDDDD] bg-white px-4 text-xs font-medium text-[#171717] hover:bg-[#F7F7F7]"
+              >
+                <HandCoins className="h-4 w-4" />
+                <span>Borrow money</span>
+              </Link>
+            </div>
+          </div>
+
+          <div className="border-t border-[#DDDDDD] pt-4">
+            <h3 className="text-xs font-medium text-[#737373]">Tools</h3>
+            <div className="mt-2.5 flex flex-wrap gap-2">
+              <Link
+                href="/import"
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full bg-[#EDEDED] px-3.5 text-xs font-medium text-[#171717] hover:bg-[#E2E2E2]"
+              >
+                <FileUp className="h-3.5 w-3.5" />
+                <span>Import GPay PDF</span>
+              </Link>
+              <Link
+                href="/transactions/new?type=transfer"
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full bg-[#EDEDED] px-3.5 text-xs font-medium text-[#171717] hover:bg-[#E2E2E2]"
+              >
+                <ArrowLeftRight className="h-3.5 w-3.5" />
+                <span>Transfer</span>
+              </Link>
+              <Link
+                href="/wallets"
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full bg-[#EDEDED] px-3.5 text-xs font-medium text-[#171717] hover:bg-[#E2E2E2]"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                <span>Reconcile</span>
+              </Link>
+            </div>
+          </div>
+        </Card>
+      </div>
+
+      {/* Debt Overview + Monthly Overview */}
+      <div className="grid gap-4 md:grid-cols-2">
+        <Card>
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-[#171717]">Debt overview</h2>
+            <Link href="/people" className="text-xs font-medium text-[#737373] hover:text-[#171717]">
+              Open People
+            </Link>
+          </div>
+          <div className="mt-4 grid grid-cols-2 gap-3">
+            <div className="rounded-2xl bg-[#F7F7F7] p-3.5">
+              <span className="block text-xs text-[#737373]">To receive</span>
+              <span className="mt-1 block text-lg font-semibold text-[#3E7E26] tabular-nums">
+                {formatPaiseToInr(data.debts.total_receivable_paise, {
+                  mask: hideBalances,
+                })}
+              </span>
+            </div>
+            <div className="rounded-2xl bg-[#F7F7F7] p-3.5">
+              <span className="block text-xs text-[#737373]">To repay</span>
+              <span className="mt-1 block text-lg font-semibold text-[#962F2F] tabular-nums">
+                {formatPaiseToInr(data.debts.total_payable_paise, {
+                  mask: hideBalances,
+                })}
+              </span>
+            </div>
+          </div>
+          <p className="mt-3 text-[11px] text-[#737373]">
+            Money owed by friends is excluded from immediately spendable available balance.
+          </p>
+        </Card>
+
+        <Card>
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-[#171717]">Monthly overview</h2>
+            <Link href="/budgets" className="text-xs font-medium text-[#737373] hover:text-[#171717]">
+              Manage budget
+            </Link>
+          </div>
+          <div className="mt-4 grid grid-cols-3 gap-3">
+            <div>
+              <span className="block text-xs text-[#737373]">Income</span>
+              <span className="mt-1 block text-base font-semibold text-[#3E7E26] tabular-nums">
+                {formatPaiseToInr(data.monthly_summary.income_paise, { mask: hideBalances })}
+              </span>
+            </div>
+            <div>
+              <span className="block text-xs text-[#737373]">Expenses</span>
+              <span className="mt-1 block text-base font-semibold text-[#171717] tabular-nums">
+                {formatPaiseToInr(data.monthly_summary.net_expense_paise, { mask: hideBalances })}
+              </span>
+            </div>
+            <div>
+              <span className="block text-xs text-[#737373]">Remaining</span>
+              <span className="mt-1 block text-base font-semibold tabular-nums">
+                {data.budget
+                  ? formatPaiseToInr(data.budget.remaining_paise, { mask: hideBalances })
+                  : "No limit"}
+              </span>
+            </div>
+          </div>
+
+          {data.budget && (
+            <div className="mt-4">
+              <div className="flex items-center justify-between text-xs text-[#737373]">
+                <span>Budget progress</span>
+                <span className="tabular-nums">{data.budget.percent_used}% used</span>
+              </div>
+              <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-[#EDEDED]">
+                <div
+                  className="h-full rounded-full transition-all duration-200"
+                  style={{
+                    width: `${Math.min(100, data.budget.percent_used)}%`,
+                    backgroundColor:
+                      data.budget.status === "exceeded"
+                        ? "#B84545"
+                        : data.budget.status === "warning"
+                        ? "#DF9B52"
+                        : "#202123",
+                  }}
+                />
+              </div>
+            </div>
+          )}
+
+          <p className="mt-3 text-[11px] text-[#737373] tabular-nums">
+            Safe-to-spend estimate:{" "}
+            <strong className="text-[#171717]">
+              {formatPaiseToInr(data.safe_to_spend.daily_estimate_paise, { mask: hideBalances })}
+              /day
+            </strong>{" "}
+            for {data.safe_to_spend.days_remaining} days left (estimate only, not a bank balance).
+          </p>
+        </Card>
+      </div>
+
+      {/* Recent Transactions */}
+      <Card>
+        <div className="flex items-center justify-between">
+          <h2 className="text-base font-semibold text-[#171717]">Recent transactions</h2>
+          <Link
+            href="/transactions"
+            className="text-xs font-medium text-[#737373] hover:text-[#171717]"
+          >
+            View all
+          </Link>
+        </div>
+
+        {data.recent_transactions.length === 0 ? (
+          <div className="mt-4">
+            <EmptyState
+              icon={<Plus className="h-5 w-5" />}
+              title="No transactions recorded yet"
+              description="Record your first expense, income, or import a Google Pay PDF statement."
+              action={
+                <Link
+                  href="/transactions/new"
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-full bg-[#202123] px-5 text-sm font-medium text-white"
+                >
+                  <Plus className="h-4 w-4" />
+                  <span>Add transaction</span>
+                </Link>
+              }
+            />
+          </div>
+        ) : (
+          <div className="mt-3 divide-y divide-[#EDEDED]">
+            {data.recent_transactions.map((tx) => {
+              const title =
+                tx.merchant ||
+                contactMap.get(tx.contact_id) ||
+                TRANSACTION_TYPE_LABELS[tx.type];
+              const categoryName = categoryMap.get(tx.category_id) || TRANSACTION_TYPE_LABELS[tx.type];
+              const credit = isCreditDirection(tx);
+              const debit = isDebitDirection(tx);
+
+              return (
+                <Link
+                  key={tx.transaction_id}
+                  href={`/transactions/${tx.transaction_id}`}
+                  className="flex items-center justify-between gap-3 py-3.5 transition-colors hover:bg-[#FAFAFA]"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="truncate text-sm font-medium text-[#171717]">
+                        {title}
+                      </span>
+                      <StatusPill tone={tx.source === "pdf_import" ? "accent" : "neutral"}>
+                        {tx.source === "pdf_import" ? "Imported" : "Manual"}
+                      </StatusPill>
+                    </div>
+                    <p className="mt-0.5 truncate text-xs text-[#737373]">
+                      {categoryName} • {PAYMENT_METHOD_LABELS[tx.payment_method] ?? tx.payment_method} •{" "}
+                      {formatIstDate(tx.occurred_at)}
+                    </p>
+                  </div>
+                  <span
+                    className={`shrink-0 text-sm font-semibold tabular-nums ${
+                      credit
+                        ? "text-[#3E7E26]"
+                        : debit
+                        ? "text-[#171717]"
+                        : "text-[#737373]"
+                    }`}
+                  >
+                    {credit ? "+" : debit ? "-" : ""}
+                    {formatPaiseToInr(tx.amount_paise, { mask: hideBalances })}
+                  </span>
+                </Link>
+              );
+            })}
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}
