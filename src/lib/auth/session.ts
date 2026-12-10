@@ -1,8 +1,8 @@
-import { auth } from "./auth";
+import { auth, isProductionRuntime } from "./auth";
 import { getRepository } from "@/lib/repositories";
 import { TracoService } from "@/lib/repositories/service";
 import { ForbiddenAccountError, UnauthorizedError } from "@/lib/security/errors";
-import { getRealEnvValue } from "@/lib/utils/env";
+import { getFirstRealEnvValue, getRealEnvValue } from "@/lib/utils/env";
 import type { UserRecord } from "@/types/domain";
 
 export { ForbiddenAccountError, UnauthorizedError };
@@ -13,9 +13,8 @@ export async function getAuthenticatedContext(): Promise<{
   hasCompletedOnboarding: boolean;
 }> {
   if (
-    process.env.NODE_ENV === "production" &&
-    process.env.TRACO_DEV_MODE !== "true" &&
-    !getRealEnvValue(process.env.AUTH_SECRET)
+    isProductionRuntime() &&
+    !getFirstRealEnvValue(process.env.AUTH_SECRET, process.env.NEXTAUTH_SECRET)
   ) {
     throw new Error("AUTH_SECRET must be configured in production");
   }

@@ -13,12 +13,16 @@ let cachedRepo: TracoRepository | null = null;
 export function getRepository(): TracoRepository {
   if (cachedRepo) return cachedRepo;
 
-  if (isGoogleSheetsConfigured() && process.env.TRACO_DEV_MODE !== "true") {
+  const isProd =
+    process.env.NODE_ENV === "production" ||
+    process.env.VERCEL_ENV === "production";
+
+  if (isGoogleSheetsConfigured() && (isProd || process.env.TRACO_DEV_MODE !== "true")) {
     cachedRepo = new GoogleSheetsRepository();
     return cachedRepo;
   }
 
-  if (process.env.NODE_ENV === "production" && !isGoogleSheetsConfigured()) {
+  if (isProd && !isGoogleSheetsConfigured()) {
     throw new Error(
       "Google Sheets and Apps Script credentials must be configured in production."
     );

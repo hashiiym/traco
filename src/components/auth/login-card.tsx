@@ -10,10 +10,12 @@ import { Button, Card, FieldLabel, Input } from "@/components/ui/primitives";
 export function LoginCard({
   googleEnabled,
   localDevEnabled,
+  missingOAuthVars = [],
   errorCode,
 }: {
   googleEnabled: boolean;
   localDevEnabled: boolean;
+  missingOAuthVars?: string[];
   errorCode: string | null;
 }) {
   const router = useRouter();
@@ -131,9 +133,19 @@ export function LoginCard({
         )}
 
         {!googleEnabled && !localDevEnabled && (
-          <div className="rounded-2xl border border-[#DDDDDD] bg-[#F7F7F7] p-4 text-xs text-[#737373]">
-            Google OAuth is not configured yet. Set <code>AUTH_GOOGLE_ID</code> and{" "}
-            <code>AUTH_GOOGLE_SECRET</code> in server environment variables.
+          <div className="space-y-2 rounded-2xl border border-[#DDDDDD] bg-[#F7F7F7] p-4 text-xs text-[#737373]">
+            <p>
+              Google OAuth is not configured yet. Set{" "}
+              <code>AUTH_GOOGLE_ID</code> and <code>AUTH_GOOGLE_SECRET</code>{" "}
+              (plus <code>AUTH_SECRET</code>) in server environment variables,
+              then trigger a new deployment.
+            </p>
+            {missingOAuthVars.length > 0 && (
+              <p className="text-[11px] text-[#962F2F]">
+                Not detected in runtime environment:{" "}
+                <code>{missingOAuthVars.join(", ")}</code>
+              </p>
+            )}
           </div>
         )}
       </div>

@@ -55,9 +55,13 @@ export type AppsScriptEnv = z.infer<typeof AppsScriptEnvSchema>;
 
 function readRawEnvObject(env: NodeJS.ProcessEnv = process.env) {
   return {
-    AUTH_SECRET: getRealEnvValue(env.AUTH_SECRET),
-    AUTH_GOOGLE_ID: getRealEnvValue(env.AUTH_GOOGLE_ID),
-    AUTH_GOOGLE_SECRET: getRealEnvValue(env.AUTH_GOOGLE_SECRET),
+    AUTH_SECRET:
+      getRealEnvValue(env.AUTH_SECRET) ?? getRealEnvValue(env.NEXTAUTH_SECRET),
+    AUTH_GOOGLE_ID:
+      getRealEnvValue(env.AUTH_GOOGLE_ID) ?? getRealEnvValue(env.GOOGLE_CLIENT_ID),
+    AUTH_GOOGLE_SECRET:
+      getRealEnvValue(env.AUTH_GOOGLE_SECRET) ??
+      getRealEnvValue(env.GOOGLE_CLIENT_SECRET),
     ALLOWED_EMAIL: getRealEnvValue(env.ALLOWED_EMAIL)?.toLowerCase(),
     GOOGLE_SHEET_ID: getRealEnvValue(env.GOOGLE_SHEET_ID),
     GOOGLE_SERVICE_ACCOUNT_EMAIL: getRealEnvValue(env.GOOGLE_SERVICE_ACCOUNT_EMAIL),

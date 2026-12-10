@@ -65,9 +65,10 @@ describe("Traco branding assets & PWA manifest", () => {
     );
   });
 
-  it("keeps /api/ excluded from service worker caching and bumps cache version", () => {
+  it("keeps /api/ and /login excluded from service worker caching and bumps cache version", () => {
     const sw = fs.readFileSync(path.join(PUBLIC_DIR, "sw.js"), "utf8");
-    expect(sw).toContain('traco-static-v2');
+    expect(sw).toContain("traco-static-v3");
     expect(sw).toContain('url.pathname.startsWith("/api/")');
+    expect(sw).toContain('url.pathname === "/login"');
   });
 });

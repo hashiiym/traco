@@ -1,4 +1,4 @@
-const CACHE_NAME = "traco-static-v2";
+const CACHE_NAME = "traco-static-v3";
 const PUBLIC_ASSETS = [
   "/",
   "/offline",
@@ -42,8 +42,18 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  // Never cache private financial API responses or auth endpoints
-  if (url.pathname.startsWith("/api/")) {
+  // Never cache private financial API responses, auth endpoints, or dynamic app routes
+  if (
+    url.pathname.startsWith("/api/") ||
+    url.pathname === "/login" ||
+    url.pathname === "/onboarding" ||
+    url.pathname.startsWith("/dashboard")
+  ) {
+    if (req.mode === "navigate") {
+      event.respondWith(
+        fetch(req, { cache: "no-store" }).catch(() => caches.match("/offline"))
+      );
+    }
     return;
   }
 
