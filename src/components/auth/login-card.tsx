@@ -1,9 +1,16 @@
 "use client";
 
-import { signIn } from "next-auth/react";
+import { signIn, signOut } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { AlertCircle, ArrowRight, Lock, ShieldCheck } from "lucide-react";
+import {
+  AlertCircle,
+  ArrowRight,
+  Lock,
+  RefreshCw,
+  ShieldCheck,
+  UserRoundCheck,
+} from "lucide-react";
 import { BrandLogo } from "@/components/brand/brand-logo";
 import { Button, Card, FieldLabel, Input } from "@/components/ui/primitives";
 
@@ -11,11 +18,15 @@ export function LoginCard({
   googleEnabled,
   localDevEnabled,
   missingOAuthVars = [],
+  allowedEmailConfigured = true,
+  hasUnauthorizedSession = false,
   errorCode,
 }: {
   googleEnabled: boolean;
   localDevEnabled: boolean;
   missingOAuthVars?: string[];
+  allowedEmailConfigured?: boolean;
+  hasUnauthorizedSession?: boolean;
   errorCode: string | null;
 }) {
   const router = useRouter();
@@ -27,15 +38,39 @@ export function LoginCard({
   const errorMessage =
     localError ||
     (errorCode === "AccessDenied"
-      ? "This Google account is not authorized for this Traco instance."
+      ? !allowedEmailConfigured
+        ? "Access is disabled because ALLOWED_EMAIL is not configured with a valid email in Production."
+        : "Access denied. This Google account is not authorized or its email is unverified."
       : errorCode
       ? "Authentication could not be completed. Please try again."
       : null);
 
-  async function handleGoogleSignIn() {
+  async function handleGoogleSignIn(forceAccountSwitch = false) {
     setLoading(true);
     setLocalError(null);
-    await signIn("google", { callbackUrl: "/dashboard" });
+    const safetyReset = window.setTimeout(() => {
+      setLoading(false);
+    }, 10000);
+    try {
+      if (hasUnauthorizedSession) {
+        await signOut({ redirect: false });
+      }
+      await signIn(
+        "google",
+        { callbackUrl: "/dashboard" },
+        forceAccountSwitch ? { prompt: "select_account" } : undefined
+      );
+    } catch {
+      window.clearTimeout(safetyReset);
+      setLocalError("Could not start Google sign-in. Please try again.");
+      setLoading(false);
+    }
+  }
+
+  function handleResetErrorView() {
+    setLocalError(null);
+    setLoading(false);
+    router.replace("/login");
   }
 
   async function handleLocalDevSignIn(e: React.FormEvent) {
@@ -69,10 +104,38 @@ export function LoginCard({
       {errorMessage && (
         <div
           role="alert"
-          className="mt-5 flex items-start gap-2.5 rounded-2xl border border-[#B84545]/30 bg-[#B84545]/10 px-4 py-3 text-xs text-[#962F2F]"
+          className="mt-5 space-y-3 rounded-2xl border border-[#B84545]/30 bg-[#B84545]/10 px-4 py-3 text-xs text-[#962F2F]"
         >
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-          <span>{errorMessage}</span>
+          <div className="flex items-start gap-2.5">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>{errorMessage}</span>
+          </div>
+          {googleEnabled && (
+            <div className="flex flex-wrap gap-2 pt-1">
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={loading}
+                onClick={handleResetErrorView}
+                className="min-h-[44px] border-[#DDDDDD] bg-white text-[#171717]"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                <span>Try again</span>
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={loading}
+                onClick={() => void handleGoogleSignIn(true)}
+                className="min-h-[44px] border-[#DDDDDD] bg-white text-[#171717]"
+              >
+                <UserRoundCheck className="h-3.5 w-3.5" />
+                <span>Switch Google account</span>
+              </Button>
+            </div>
+          )}
         </div>
       )}
 
@@ -84,9 +147,9 @@ export function LoginCard({
             size="lg"
             className="w-full justify-between"
             disabled={loading}
-            onClick={handleGoogleSignIn}
+            onClick={() => void handleGoogleSignIn(Boolean(errorCode))}
           >
-            <span>Continue with Google</span>
+            <span>{loading ? "Redirecting to Google..." : "Continue with Google"}</span>
             <ArrowRight className="h-4 w-4" />
           </Button>
         )}

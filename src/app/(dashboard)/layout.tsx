@@ -1,6 +1,13 @@
 import { redirect } from "next/navigation";
 import { AppShell } from "@/components/layout/app-shell";
-import { getAuthenticatedContext, UnauthorizedError } from "@/lib/auth/session";
+import {
+  ForbiddenAccountError,
+  getAuthenticatedContext,
+  UnauthorizedError,
+} from "@/lib/auth/session";
+
+export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
 
 export default async function DashboardLayout({
   children,
@@ -14,7 +21,10 @@ export default async function DashboardLayout({
     if (err instanceof UnauthorizedError) {
       redirect("/login");
     }
-    redirect("/login?error=AccessDenied");
+    if (err instanceof ForbiddenAccountError) {
+      redirect("/login?error=AccessDenied");
+    }
+    throw err;
   }
 
   if (!ctx.hasCompletedOnboarding) {

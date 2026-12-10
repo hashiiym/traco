@@ -1,10 +1,25 @@
 import Link from "next/link";
 import { ArrowRight, FileText, Lock, ShieldCheck, Users, Wallet } from "lucide-react";
 import { BrandLogo } from "@/components/brand/brand-logo";
-import { auth } from "@/lib/auth/auth";
+import { auth, authorizeAccountAccess } from "@/lib/auth/auth";
 
 export default async function LandingPage() {
-  const session = await auth();
+  let isAuthorizedSession = false;
+  try {
+    const session = await auth();
+    if (session?.user) {
+      const decision = authorizeAccountAccess({
+        email: session.user.email,
+        provider: "google",
+        emailVerified:
+          (session.user as unknown as { emailVerifiedClaim?: boolean })
+            .emailVerifiedClaim !== false,
+      });
+      isAuthorizedSession = decision.authorized;
+    }
+  } catch {
+    isAuthorizedSession = false;
+  }
 
   return (
     <div className="min-h-screen bg-[#EDEDED] text-[#171717]">
@@ -14,7 +29,7 @@ export default async function LandingPage() {
         </Link>
 
         <div className="flex items-center gap-3">
-          {session?.user ? (
+          {isAuthorizedSession ? (
             <Link
               href="/dashboard"
               className="inline-flex min-h-[44px] items-center gap-2 rounded-full bg-[#202123] px-5 text-sm font-medium text-white transition-colors hover:bg-[#101010]"
@@ -52,10 +67,10 @@ export default async function LandingPage() {
 
             <div className="mt-8 flex flex-wrap items-center gap-3">
               <Link
-                href={session?.user ? "/dashboard" : "/login"}
+                href={isAuthorizedSession ? "/dashboard" : "/login"}
                 className="inline-flex min-h-[48px] items-center gap-2 rounded-full bg-[#202123] px-6 text-sm font-medium text-white transition-colors hover:bg-[#101010]"
               >
-                <span>{session?.user ? "Go to dashboard" : "Continue with Google"}</span>
+                <span>{isAuthorizedSession ? "Go to dashboard" : "Continue with Google"}</span>
                 <ArrowRight className="h-4 w-4" />
               </Link>
               <a

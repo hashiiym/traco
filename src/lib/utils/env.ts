@@ -11,7 +11,7 @@ export function getRealEnvValue(value: string | undefined): string | undefined {
   if (!trimmed) return undefined;
 
   // Strip accidental matching surrounding quotes copied from .env files into hosting UIs
-  if (
+  while (
     (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) ||
     (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2)
   ) {
@@ -26,6 +26,19 @@ export function getRealEnvValue(value: string | undefined): string | undefined {
     return undefined;
   }
   return trimmed;
+}
+
+export function normalizeEmail(value: string | undefined | null): string | undefined {
+  if (!value) return undefined;
+  const trimmed = value.trim().toLowerCase();
+  return trimmed || undefined;
+}
+
+const BASIC_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export function isValidEmailAddress(value: string | undefined | null): boolean {
+  if (!value) return false;
+  return BASIC_EMAIL_REGEX.test(value.trim());
 }
 
 export function getFirstRealEnvValue(

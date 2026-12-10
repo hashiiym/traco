@@ -1,6 +1,13 @@
 import { redirect } from "next/navigation";
-import { getAuthenticatedContext, UnauthorizedError } from "@/lib/auth/session";
+import {
+  ForbiddenAccountError,
+  getAuthenticatedContext,
+  UnauthorizedError,
+} from "@/lib/auth/session";
 import { OnboardingWizard } from "@/components/auth/onboarding-wizard";
+
+export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
 
 export default async function OnboardingPage() {
   let ctx: Awaited<ReturnType<typeof getAuthenticatedContext>>;
@@ -10,7 +17,10 @@ export default async function OnboardingPage() {
     if (err instanceof UnauthorizedError) {
       redirect("/login");
     }
-    redirect("/login?error=AccessDenied");
+    if (err instanceof ForbiddenAccountError) {
+      redirect("/login?error=AccessDenied");
+    }
+    throw err;
   }
 
   if (ctx.hasCompletedOnboarding) {

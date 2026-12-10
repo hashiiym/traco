@@ -1,8 +1,13 @@
-import { auth, isProductionRuntime } from "./auth";
+import {
+  auth,
+  authorizeAccountAccess,
+  isProductionRuntime,
+  logAuthRejection,
+} from "./auth";
 import { getRepository } from "@/lib/repositories";
 import { TracoService } from "@/lib/repositories/service";
 import { ForbiddenAccountError, UnauthorizedError } from "@/lib/security/errors";
-import { getFirstRealEnvValue, getRealEnvValue } from "@/lib/utils/env";
+import { getFirstRealEnvValue } from "@/lib/utils/env";
 import type { UserRecord } from "@/types/domain";
 
 export { ForbiddenAccountError, UnauthorizedError };
@@ -19,15 +24,28 @@ export async function getAuthenticatedContext(): Promise<{
     throw new Error("AUTH_SECRET must be configured in production");
   }
   const session = await auth();
-  const email = session?.user?.email?.trim().toLowerCase();
-  if (!session?.user || !email) {
+  if (!session?.user) {
     throw new UnauthorizedError();
   }
 
-  const allowed = getRealEnvValue(process.env.ALLOWED_EMAIL)?.toLowerCase();
-  if (allowed && email !== allowed) {
+  const emailVerified =
+    (session.user as unknown as { emailVerifiedClaim?: boolean }).emailVerifiedClaim !==
+    false;
+  const decision = authorizeAccountAccess({
+    email: session.user.email,
+    provider: "google",
+    emailVerified,
+  });
+
+  if (!decision.authorized) {
+    logAuthRejection(decision.reason, { stage: "session", provider: "session" });
+    if (decision.reason === "MISSING_EMAIL") {
+      throw new UnauthorizedError();
+    }
     throw new ForbiddenAccountError();
   }
+
+  const email = decision.normalizedEmail;
 
   const googleSubject =
     (session.user as { googleSubject?: string }).googleSubject ||

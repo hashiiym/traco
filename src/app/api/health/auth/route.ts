@@ -13,8 +13,13 @@ export async function GET(req: NextRequest) {
   try {
     enforceApiRateLimit(req, "health:auth");
     const diagnostics = getSafeAuthDiagnostics();
+    const allowedEmailOk =
+      !diagnostics.is_production || diagnostics.has_valid_allowed_email;
     return privateJson({
-      ok: diagnostics.google_oauth_configured && diagnostics.has_auth_secret,
+      ok:
+        diagnostics.google_oauth_configured &&
+        diagnostics.has_auth_secret &&
+        allowedEmailOk,
       ...diagnostics,
     });
   } catch (err) {

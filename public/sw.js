@@ -1,4 +1,4 @@
-const CACHE_NAME = "traco-static-v3";
+const CACHE_NAME = "traco-static-v4";
 const PUBLIC_ASSETS = [
   "/",
   "/offline",
@@ -46,8 +46,16 @@ self.addEventListener("fetch", (event) => {
   if (
     url.pathname.startsWith("/api/") ||
     url.pathname === "/login" ||
+    url.pathname.startsWith("/login/") ||
     url.pathname === "/onboarding" ||
-    url.pathname.startsWith("/dashboard")
+    url.pathname.startsWith("/dashboard") ||
+    url.pathname.startsWith("/transactions") ||
+    url.pathname.startsWith("/wallets") ||
+    url.pathname.startsWith("/people") ||
+    url.pathname.startsWith("/import") ||
+    url.pathname.startsWith("/insights") ||
+    url.pathname.startsWith("/budgets") ||
+    url.pathname.startsWith("/settings")
   ) {
     if (req.mode === "navigate") {
       event.respondWith(
