@@ -4,7 +4,7 @@ import { Suspense, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, CheckCircle2 } from "lucide-react";
+import { ArrowLeft, CheckCircle2, ChevronDown, ChevronUp } from "lucide-react";
 import {
   Button,
   Card,
@@ -13,6 +13,7 @@ import {
   Select,
   SkeletonCard,
 } from "@/components/ui/primitives";
+import { useToast } from "@/components/ui/mobile-overlays";
 import { apiFetch, newOperationId } from "@/lib/utils/api-client";
 import { istDatetimeLocalToUtcIso, toIstDatetimeLocalValue } from "@/lib/utils/dates";
 import { parseInrToPaise } from "@/lib/utils/money";
@@ -24,28 +25,57 @@ import type {
   WalletWithBalance,
 } from "@/types/domain";
 
+const LAST_WALLET_KEY = "traco_last_wallet_id";
+const LAST_METHOD_KEY = "traco_last_payment_method";
+
+function readLocalPref(key: string): string {
+  if (typeof window === "undefined") return "";
+  try {
+    return window.localStorage.getItem(key) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function saveLocalPref(key: string, val: string): void {
+  if (typeof window === "undefined" || !val) return;
+  try {
+    window.localStorage.setItem(key, val);
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 function NewTransactionContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const queryClient = useQueryClient();
+  const { showToast } = useToast();
 
-  const initialType = (searchParams.get("type") as TransactionType | null) ?? "expense";
+  const initialType =
+    (searchParams.get("type") as TransactionType | null) ?? "expense";
   const initialContactId = searchParams.get("contactId") ?? "";
 
   const [type, setType] = useState<TransactionType>(initialType);
   const [amount, setAmount] = useState("");
-  const [sourceWalletId, setSourceWalletId] = useState("");
+  const [sourceWalletId, setSourceWalletId] = useState(() =>
+    readLocalPref(LAST_WALLET_KEY)
+  );
   const [destWalletId, setDestWalletId] = useState("");
   const [categoryId, setCategoryId] = useState("");
   const [contactId, setContactId] = useState(initialContactId);
   const [newPersonName, setNewPersonName] = useState("");
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("gpay");
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(() => {
+    const saved = readLocalPref(LAST_METHOD_KEY);
+    return (saved as PaymentMethod) || "gpay";
+  });
   const [merchant, setMerchant] = useState("");
   const [note, setNote] = useState("");
   const [occurredAtLocal, setOccurredAtLocal] = useState(() =>
     toIstDatetimeLocalValue(new Date().toISOString())
   );
   const [dueAt, setDueAt] = useState("");
+  const [showMoreOptions, setShowMoreOptions] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [opId, setOpId] = useState(() => newOperationId());
@@ -69,14 +99,24 @@ function NewTransactionContent() {
   const categories = useMemo(() => catsData?.categories ?? [], [catsData]);
   const contacts = useMemo(() => contactsData?.contacts ?? [], [contactsData]);
 
-  const effectiveSourceWalletId =
-    sourceWalletId ||
-    (wallets.find((w) => w.type === "bank") ?? wallets[0])?.wallet_id ||
-    "";
+  const effectiveSourceWalletId = wallets.some(
+    (w) => w.wallet_id === sourceWalletId
+  )
+    ? sourceWalletId
+    : (wallets.find((w) => w.type === "bank") ?? wallets[0])?.wallet_id || "";
+
+  const rawDestWalletId = wallets.some((w) => w.wallet_id === destWalletId)
+    ? destWalletId
+    : (wallets.find((w) => w.type === "cash") ?? wallets[wallets.length - 1])
+        ?.wallet_id || "";
+
   const effectiveDestWalletId =
-    destWalletId ||
-    (wallets.find((w) => w.type === "cash") ?? wallets[wallets.length - 1])?.wallet_id ||
-    "";
+    type === "transfer" &&
+    rawDestWalletId === effectiveSourceWalletId &&
+    wallets.length > 1
+      ? wallets.find((w) => w.wallet_id !== effectiveSourceWalletId)?.wallet_id ||
+        rawDestWalletId
+      : rawDestWalletId;
 
   const filteredCategories = categories.filter(
     (c) => c.type === (type === "income" ? "income" : "expense")
@@ -87,6 +127,8 @@ function NewTransactionContent() {
     ? categoryId
     : filteredCategories[0]?.category_id ?? "";
 
+  const quickCategoryChips = filteredCategories.slice(0, 6);
+
   const needsSourceWallet =
     type === "expense" || type === "transfer" || type === "lend";
   const needsDestWallet =
@@ -96,6 +138,7 @@ function NewTransactionContent() {
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (submitting) return;
     setError(null);
     setSubmitting(true);
 
@@ -146,6 +189,14 @@ function NewTransactionContent() {
         }),
       });
 
+      if (needsSourceWallet && effectiveSourceWalletId) {
+        saveLocalPref(LAST_WALLET_KEY, effectiveSourceWalletId);
+      } else if (needsDestWallet && effectiveDestWalletId) {
+        saveLocalPref(LAST_WALLET_KEY, effectiveDestWalletId);
+      }
+      saveLocalPref(LAST_METHOD_KEY, paymentMethod);
+
+      showToast("Transaction recorded", "success");
       await queryClient.invalidateQueries();
       router.push("/dashboard");
       router.refresh();
@@ -158,19 +209,19 @@ function NewTransactionContent() {
   if (walletsLoading) return <SkeletonCard className="h-80" />;
 
   return (
-    <div className="mx-auto max-w-xl space-y-5">
+    <div className="mx-auto max-w-xl space-y-4">
       <header className="flex items-center gap-3">
         <Link
           href="/dashboard"
-          className="flex h-10 w-10 items-center justify-center rounded-full border border-[#DDDDDD] bg-white text-[#171717]"
+          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-[#DDDDDD] bg-white active:scale-95"
           aria-label="Back to dashboard"
         >
           <ArrowLeft className="h-4 w-4" />
         </Link>
-        <div>
+        <div className="min-w-0">
           <h1 className="text-xl font-semibold tracking-tight">New transaction</h1>
-          <p className="text-xs text-[#737373]">
-            Fast manual entry with atomic ledger accounting.
+          <p className="truncate text-xs text-[#737373]">
+            Quick entry • Saves directly to your ledger
           </p>
         </div>
       </header>
@@ -184,54 +235,108 @@ function NewTransactionContent() {
         </div>
       )}
 
-      <Card>
-        <form onSubmit={handleSubmit} className="space-y-4">
-          {/* Type Pills */}
-          <div>
-            <FieldLabel>Transaction type</FieldLabel>
-            <div className="flex flex-wrap gap-2">
-              {(
-                [
-                  ["expense", "Expense"],
-                  ["income", "Income"],
-                  ["transfer", "Transfer"],
-                  ["lend", "Lend"],
-                  ["borrow", "Borrow"],
-                  ["refund", "Refund"],
-                ] as const
-              ).map(([val, label]) => (
-                <button
-                  key={val}
-                  type="button"
-                  onClick={() => {
-                    setType(val);
-                    setOpId(newOperationId());
-                  }}
-                  className={`min-h-[38px] rounded-full px-4 text-xs font-medium transition-colors ${
-                    type === val
-                      ? "bg-[#202123] text-white"
-                      : "border border-[#DDDDDD] bg-white text-[#171717] hover:bg-[#F7F7F7]"
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
+      <form onSubmit={handleSubmit} className="space-y-4">
+        {/* Horizontal scrollable transaction type selector */}
+        <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar">
+          {(
+            [
+              ["expense", "Expense"],
+              ["income", "Income"],
+              ["transfer", "Transfer"],
+              ["lend", "Lend"],
+              ["borrow", "Borrow"],
+              ["refund", "Refund"],
+            ] as const
+          ).map(([val, label]) => (
+            <button
+              key={val}
+              type="button"
+              onClick={() => {
+                setType(val);
+                setOpId(newOperationId());
+              }}
+              className={`min-h-[44px] shrink-0 rounded-full px-4 text-xs font-medium transition-colors active:scale-95 ${
+                type === val
+                  ? "bg-[#202123] text-white"
+                  : "border border-[#DDDDDD] bg-white text-[#171717]"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
 
-          <div>
-            <FieldLabel htmlFor="tx-amount">Amount (₹)</FieldLabel>
-            <Input
+        {/* Large Mobile-First Amount Card */}
+        <Card className="text-center">
+          <FieldLabel htmlFor="tx-amount">Amount (INR)</FieldLabel>
+          <div className="mt-1 flex items-center justify-center gap-1">
+            <span className="text-2xl font-semibold text-[#737373]">₹</span>
+            <input
               id="tx-amount"
               inputMode="decimal"
-              placeholder="e.g. 150 or 1250.50"
+              autoFocus
+              placeholder="0"
               value={amount}
               onChange={(e) => setAmount(e.target.value)}
-              className="text-lg font-semibold tabular-nums"
+              className="w-full max-w-[220px] bg-transparent text-center text-[36px] font-semibold tracking-tight text-[#171717] placeholder:text-[#CCCCCC] focus:outline-none tabular-nums"
               required
             />
           </div>
+          <div className="mt-3 flex justify-center gap-2">
+            {["50", "100", "200", "500"].map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                onClick={() => setAmount(preset)}
+                className="min-h-[36px] rounded-full bg-[#F3F3F3] px-3 text-xs font-medium text-[#171717] active:scale-95"
+              >
+                ₹{preset}
+              </button>
+            ))}
+          </div>
+        </Card>
 
+        {/* Frequently used categories as quick-tap chips */}
+        {needsCategory && quickCategoryChips.length > 0 && (
+          <Card className="space-y-3">
+            <FieldLabel>Category</FieldLabel>
+            <div className="flex flex-wrap gap-2">
+              {quickCategoryChips.map((cat) => (
+                <button
+                  key={cat.category_id}
+                  type="button"
+                  onClick={() => setCategoryId(cat.category_id)}
+                  className={`min-h-[44px] rounded-full px-3.5 text-xs font-medium transition-colors active:scale-95 ${
+                    effectiveCategoryId === cat.category_id
+                      ? "bg-[#202123] text-white"
+                      : "border border-[#DDDDDD] bg-[#FAFAFA] text-[#171717]"
+                  }`}
+                >
+                  {cat.name}
+                </button>
+              ))}
+            </div>
+            {filteredCategories.length > 6 && (
+              <div>
+                <FieldLabel htmlFor="tx-category">All categories</FieldLabel>
+                <Select
+                  id="tx-category"
+                  value={effectiveCategoryId}
+                  onChange={(e) => setCategoryId(e.target.value)}
+                >
+                  {filteredCategories.map((c) => (
+                    <option key={c.category_id} value={c.category_id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            )}
+          </Card>
+        )}
+
+        {/* Wallets, Person & Payment Method */}
+        <Card className="space-y-3">
           <div className="grid gap-3 sm:grid-cols-2">
             {needsSourceWallet && (
               <div>
@@ -272,24 +377,6 @@ function NewTransactionContent() {
                   {wallets.map((w) => (
                     <option key={w.wallet_id} value={w.wallet_id}>
                       {w.name}
-                    </option>
-                  ))}
-                </Select>
-              </div>
-            )}
-
-            {needsCategory && (
-              <div>
-                <FieldLabel htmlFor="tx-category">Category</FieldLabel>
-                <Select
-                  id="tx-category"
-                  value={effectiveCategoryId}
-                  onChange={(e) => setCategoryId(e.target.value)}
-                  required
-                >
-                  {filteredCategories.map((c) => (
-                    <option key={c.category_id} value={c.category_id}>
-                      {c.name}
                     </option>
                   ))}
                 </Select>
@@ -346,61 +433,82 @@ function NewTransactionContent() {
             </div>
           )}
 
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div>
-              <FieldLabel htmlFor="tx-merchant">
-                {needsPerson ? "Context (optional)" : "Merchant / description (optional)"}
-              </FieldLabel>
-              <Input
-                id="tx-merchant"
-                value={merchant}
-                onChange={(e) => setMerchant(e.target.value)}
-                placeholder="e.g. Hostel Mess, Swiggy"
-              />
-            </div>
-
-            <div>
-              <FieldLabel htmlFor="tx-date">Date &amp; time (IST)</FieldLabel>
-              <Input
-                id="tx-date"
-                type="datetime-local"
-                value={occurredAtLocal}
-                onChange={(e) => setOccurredAtLocal(e.target.value)}
-                required
-              />
-            </div>
-          </div>
-
-          {needsPerson && (
-            <div>
-              <FieldLabel htmlFor="tx-due">Due date (optional)</FieldLabel>
-              <Input
-                id="tx-due"
-                type="date"
-                value={dueAt}
-                onChange={(e) => setDueAt(e.target.value)}
-              />
-            </div>
-          )}
-
           <div>
-            <FieldLabel htmlFor="tx-note">Note (optional)</FieldLabel>
+            <FieldLabel htmlFor="tx-merchant">
+              {needsPerson ? "Context (optional)" : "Merchant / description (optional)"}
+            </FieldLabel>
             <Input
-              id="tx-note"
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-              placeholder="Optional note"
+              id="tx-merchant"
+              value={merchant}
+              onChange={(e) => setMerchant(e.target.value)}
+              placeholder="e.g. Hostel Mess, Swiggy"
             />
           </div>
 
-          <div className="pt-2">
-            <Button type="submit" className="w-full" disabled={submitting}>
-              <CheckCircle2 className="h-4 w-4" />
-              <span>{submitting ? "Recording..." : "Confirm transaction"}</span>
-            </Button>
-          </div>
-        </form>
-      </Card>
+          <button
+            type="button"
+            onClick={() => setShowMoreOptions((p) => !p)}
+            className="flex min-h-[44px] w-full items-center justify-between border-t border-[#EDEDED] pt-2 text-xs font-medium text-[#737373]"
+          >
+            <span>Date, due date &amp; note</span>
+            {showMoreOptions ? (
+              <ChevronUp className="h-4 w-4" />
+            ) : (
+              <ChevronDown className="h-4 w-4" />
+            )}
+          </button>
+
+          {showMoreOptions && (
+            <div className="space-y-3 pt-1">
+              <div>
+                <FieldLabel htmlFor="tx-date">Date &amp; time (IST)</FieldLabel>
+                <Input
+                  id="tx-date"
+                  type="datetime-local"
+                  value={occurredAtLocal}
+                  onChange={(e) => setOccurredAtLocal(e.target.value)}
+                  required
+                />
+              </div>
+
+              {needsPerson && (
+                <div>
+                  <FieldLabel htmlFor="tx-due">Due date (optional)</FieldLabel>
+                  <Input
+                    id="tx-due"
+                    type="date"
+                    value={dueAt}
+                    onChange={(e) => setDueAt(e.target.value)}
+                  />
+                </div>
+              )}
+
+              <div>
+                <FieldLabel htmlFor="tx-note">Note (optional)</FieldLabel>
+                <Input
+                  id="tx-note"
+                  value={note}
+                  onChange={(e) => setNote(e.target.value)}
+                  placeholder="Optional note"
+                />
+              </div>
+            </div>
+          )}
+        </Card>
+
+        {/* Persistent Sticky Save Action Bar */}
+        <div className="sticky bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-20 -mx-4 border-t border-[#DDDDDD]/80 bg-[#EDEDED]/95 px-4 py-2.5 backdrop-blur-xs sm:-mx-6 sm:px-6 lg:static lg:mx-0 lg:border-t-0 lg:bg-transparent lg:p-0">
+          <Button
+            type="submit"
+            size="lg"
+            className="w-full"
+            disabled={submitting}
+          >
+            <CheckCircle2 className="h-4 w-4" />
+            <span>{submitting ? "Recording..." : "Confirm transaction"}</span>
+          </Button>
+        </div>
+      </form>
     </div>
   );
 }

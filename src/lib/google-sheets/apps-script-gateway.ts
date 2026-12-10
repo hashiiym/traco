@@ -1,4 +1,5 @@
 import { createHmac, randomUUID } from "crypto";
+import { getValidatedAppsScriptEnv } from "@/lib/config/env";
 import { SHEET_HEADERS, type SheetName } from "./schema";
 
 export interface GatewayAppendOp {
@@ -23,8 +24,8 @@ export interface GatewayMutationPayload {
 
 export interface GatewayResponse {
   ok: boolean;
-  status: "committed" | "duplicate_operation" | "rejected";
-  operation_id: string;
+  status: "committed" | "duplicate_operation" | "pong" | "rejected";
+  operation_id?: string;
   message?: string;
 }
 
@@ -39,39 +40,14 @@ export function signGatewayPayload(
     .digest("hex");
 }
 
-/**
- * Sends a signed, authenticated server-to-server mutation batch to the
- * Google Apps Script write gateway (protected by LockService).
- */
-export async function commitViaAppsScriptGateway(
-  payload: GatewayMutationPayload
+async function postSignedToGateway(
+  bodyObj: Record<string, unknown>,
+  maxAttempts = 3
 ): Promise<GatewayResponse> {
-  const url = process.env.APPS_SCRIPT_URL;
-  const secret = process.env.APPS_SCRIPT_SIGNING_SECRET;
+  const { APPS_SCRIPT_URL: url, APPS_SCRIPT_SIGNING_SECRET: secret } =
+    getValidatedAppsScriptEnv();
 
-  if (!url || !secret) {
-    throw new Error("Apps Script write gateway environment variables are not configured.");
-  }
-
-  // Validate update column names against fixed schema headers before sending
-  for (const upd of payload.updates) {
-    const validCols = new Set<string>(SHEET_HEADERS[upd.sheet]);
-    if (!validCols.has(upd.idColumn)) {
-      throw new Error(`Invalid idColumn "${upd.idColumn}" for sheet "${upd.sheet}"`);
-    }
-    for (const col of Object.keys(upd.updates)) {
-      if (!validCols.has(col)) {
-        throw new Error(`Invalid update column "${col}" for sheet "${upd.sheet}"`);
-      }
-    }
-  }
-
-  const bodyJson = JSON.stringify({
-    ...payload,
-    headers: SHEET_HEADERS,
-  });
-
-  const maxAttempts = 3;
+  const bodyJson = JSON.stringify(bodyObj);
   let lastError: unknown;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -99,7 +75,8 @@ export async function commitViaAppsScriptGateway(
 
       if (response.status === 429 || response.status === 503) {
         if (attempt < maxAttempts) {
-          const delay = 300 * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 150);
+          const delay =
+            300 * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 150);
           await new Promise((r) => setTimeout(r, delay));
           continue;
         }
@@ -107,14 +84,17 @@ export async function commitViaAppsScriptGateway(
 
       const json = (await response.json()) as GatewayResponse;
       if (!response.ok || !json.ok) {
-        throw new Error(json.message || `Write gateway rejected operation (${response.status})`);
+        throw new Error(
+          json.message || `Write gateway rejected operation (HTTP ${response.status})`
+        );
       }
 
       return json;
     } catch (err) {
       lastError = err;
       if (attempt < maxAttempts) {
-        const delay = 300 * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 150);
+        const delay =
+          300 * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 150);
         await new Promise((r) => setTimeout(r, delay));
       }
     }
@@ -122,5 +102,50 @@ export async function commitViaAppsScriptGateway(
 
   throw lastError instanceof Error
     ? lastError
-    : new Error("Failed to commit mutation via Apps Script gateway");
+    : new Error("Failed to communicate with Apps Script write gateway");
+}
+
+/**
+ * Sends a signed, authenticated server-to-server mutation batch to the
+ * Google Apps Script write gateway (protected by LockService).
+ */
+export async function commitViaAppsScriptGateway(
+  payload: GatewayMutationPayload
+): Promise<GatewayResponse> {
+  // Validate update column names against fixed schema headers before sending
+  for (const upd of payload.updates) {
+    const validCols = new Set<string>(SHEET_HEADERS[upd.sheet]);
+    if (!validCols.has(upd.idColumn)) {
+      throw new Error(`Invalid idColumn "${upd.idColumn}" for sheet "${upd.sheet}"`);
+    }
+    for (const col of Object.keys(upd.updates)) {
+      if (!validCols.has(col)) {
+        throw new Error(`Invalid update column "${col}" for sheet "${upd.sheet}"`);
+      }
+    }
+  }
+
+  return postSignedToGateway({
+    action: "mutate",
+    ...payload,
+    headers: SHEET_HEADERS,
+  });
+}
+
+/**
+ * Verifies signed connectivity and LockService availability on the Apps Script gateway
+ * without mutating any spreadsheet rows.
+ */
+export async function verifyAppsScriptGatewayConnectivity(): Promise<{
+  ok: boolean;
+  status: string;
+}> {
+  const res = await postSignedToGateway(
+    {
+      action: "ping",
+      operation_id: `ping_${randomUUID()}`,
+    },
+    2
+  );
+  return { ok: res.ok, status: res.status };
 }

@@ -1,8 +1,9 @@
 {
-  "name": "TRACO — Money, made clear.",
-  "short_name": "TRACO",
-  "description": "Privacy-focused personal finance management PWA backed by your private Google Sheets ledger.",
+  "name": "Traco — Personal Finance",
+  "short_name": "Traco",
+  "description": "Track expenses, wallets and personal debts.",
   "start_url": "/dashboard",
+  "scope": "/",
   "display": "standalone",
   "background_color": "#EDEDED",
   "theme_color": "#202123",
@@ -12,13 +13,25 @@
       "src": "/icons/icon-192.png",
       "sizes": "192x192",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
     },
     {
       "src": "/icons/icon-512.png",
       "sizes": "512x512",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/maskable-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/icons/maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
   ]
 }

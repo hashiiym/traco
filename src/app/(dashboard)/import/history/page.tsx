@@ -11,6 +11,7 @@ import {
   SkeletonCard,
   StatusPill,
 } from "@/components/ui/primitives";
+import { ConfirmDialog, useToast } from "@/components/ui/mobile-overlays";
 import { apiFetch, newOperationId } from "@/lib/utils/api-client";
 import { formatIstDate, formatIstDateTime } from "@/lib/utils/dates";
 import type { ImportBatchRecord } from "@/types/domain";
@@ -18,7 +19,9 @@ import type { ImportBatchRecord } from "@/types/domain";
 export default function ImportHistoryPage() {
   const queryClient = useQueryClient();
   const [reversingId, setReversingId] = useState<string | null>(null);
+  const [confirmBatchId, setConfirmBatchId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const { showToast } = useToast();
 
   const { data, isLoading } = useQuery({
     queryKey: ["imports"],
@@ -33,6 +36,8 @@ export default function ImportHistoryPage() {
         method: "POST",
         body: JSON.stringify({ operation_id: newOperationId() }),
       });
+      showToast("Import batch reversed", "success");
+      setConfirmBatchId(null);
       await queryClient.invalidateQueries();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not reverse batch");
@@ -115,7 +120,7 @@ export default function ImportHistoryPage() {
                   variant="secondary"
                   size="sm"
                   disabled={reversingId === batch.batch_id}
-                  onClick={() => handleReverse(batch.batch_id)}
+                  onClick={() => setConfirmBatchId(batch.batch_id)}
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
                   <span>
@@ -127,6 +132,18 @@ export default function ImportHistoryPage() {
           ))}
         </div>
       )}
+
+      <ConfirmDialog
+        open={Boolean(confirmBatchId)}
+        onClose={() => setConfirmBatchId(null)}
+        onConfirm={() => {
+          if (confirmBatchId) handleReverse(confirmBatchId);
+        }}
+        title="Reverse this import batch?"
+        description="Eligible imported transactions from this batch will be voided and wallet balances recalculated. Linked manual records and debts with settlements remain protected."
+        confirmLabel="Reverse batch"
+        loading={Boolean(reversingId)}
+      />
     </div>
   );
 }

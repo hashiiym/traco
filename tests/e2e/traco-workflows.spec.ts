@@ -6,10 +6,59 @@ test.describe("TRACO end-to-end financial workflows", () => {
     expect(res.status()).toBe(401);
   });
 
-  test("login, onboarding, cash & GPay expense, transfer, lending + partial settlement, and CSV export", async ({
+  test("serves brand assets, favicons, manifest, and metadata without broken images", async ({
+    page,
+    request,
+  }) => {
+    const assetPaths = [
+      "/favicon.ico",
+      "/manifest.webmanifest",
+      "/brand/logo-light.png",
+      "/brand/logo-dark.png",
+      "/brand/app-icon.png",
+      "/brand/symbol-small.png",
+      "/brand/social-preview.png",
+      "/icons/favicon-16x16.png",
+      "/icons/favicon-32x32.png",
+      "/icons/apple-touch-icon.png",
+      "/icons/icon-192.png",
+      "/icons/icon-512.png",
+      "/icons/maskable-192.png",
+      "/icons/maskable-512.png",
+    ];
+
+    for (const asset of assetPaths) {
+      const res = await request.get(asset);
+      expect(res.status(), `Asset ${asset} status`).toBe(200);
+    }
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/", { waitUntil: "networkidle" });
+
+    const images = page.locator("img");
+    const count = await images.count();
+    expect(count).toBeGreaterThanOrEqual(2);
+    for (let i = 0; i < count; i++) {
+      const naturalWidth = await images.nth(i).evaluate(
+        (el) => (el as HTMLImageElement).naturalWidth
+      );
+      expect(naturalWidth).toBeGreaterThan(0);
+    }
+
+    await expect(page.locator('meta[property="og:image"]')).toHaveAttribute(
+      "content",
+      /\/brand\/social-preview\.png$/
+    );
+    await expect(page.locator('link[rel="manifest"]')).toHaveAttribute(
+      "href",
+      "/manifest.webmanifest"
+    );
+  });
+
+  test("login, onboarding, cash & GPay expense, transfer, lending + partial settlement, mobile responsiveness, and CSV export", async ({
     page,
   }) => {
-    const uniqueEmail = `e2e_${Date.now()}@traco.local`;
+    const uniqueEmail = "e2e@traco.local";
     await page.goto("/login", { waitUntil: "networkidle" });
 
     await page.getByLabel("Display name").fill("Aarav E2E");
@@ -27,7 +76,7 @@ test.describe("TRACO end-to-end financial workflows", () => {
     // 1. Add cash expense ₹100
     await page.getByRole("link", { name: "Add expense" }).click();
     await page.waitForURL("**/transactions/new?type=expense");
-    await page.getByLabel("Amount (₹)").fill("100");
+    await page.getByLabel(/Amount/i).fill("100");
     await page.getByLabel("Source wallet").selectOption({ label: "Cash in hand" });
     await page.getByLabel(/Merchant/i).fill("Campus Canteen");
     await page.getByRole("button", { name: "Confirm transaction" }).click();
@@ -35,9 +84,11 @@ test.describe("TRACO end-to-end financial workflows", () => {
     await expect(page.getByText("₹2,900").first()).toBeVisible();
 
     // 2. Transfer ₹500 from Primary Bank to Cash in hand (total available stays ₹2,900)
-    await page.getByRole("link", { name: "Transfer" }).click();
+    await page.getByRole("link", { name: "Transfer" }).first().click();
     await page.waitForURL("**/transactions/new?type=transfer");
-    await page.getByLabel("Amount (₹)").fill("500");
+    await page.getByLabel("From wallet").selectOption({ label: "Primary Bank" });
+    await page.getByLabel("To wallet").selectOption({ label: "Cash in hand" });
+    await page.getByLabel(/Amount/i).fill("500");
     await page.getByRole("button", { name: "Confirm transaction" }).click();
     await page.waitForURL("**/dashboard");
     await expect(page.getByText("₹2,900").first()).toBeVisible();
@@ -45,14 +96,14 @@ test.describe("TRACO end-to-end financial workflows", () => {
     // 3. Lend ₹400 to a new friend "Kabir"
     await page.getByRole("link", { name: "Lend money" }).click();
     await page.waitForURL("**/transactions/new?type=lend");
-    await page.getByLabel("Amount (₹)").fill("400");
+    await page.getByLabel(/Amount/i).fill("400");
     await page.getByLabel("Person").selectOption("__new__");
     await page.getByLabel("New person name").fill("Kabir");
     await page.getByRole("button", { name: "Confirm transaction" }).click();
     await page.waitForURL("**/dashboard");
     await expect(page.getByText("₹2,500").first()).toBeVisible();
 
-    // 4. Open People -> Kabir -> Receive partial repayment ₹150
+    // 4. Open People -> Kabir -> Receive partial repayment ₹150 inside BottomSheet
     await page.getByRole("link", { name: "People", exact: true }).first().click();
     await page.waitForURL("**/people");
     await page.getByRole("link", { name: /Kabir/i }).click();
@@ -62,7 +113,23 @@ test.describe("TRACO end-to-end financial workflows", () => {
     await page.getByRole("button", { name: "Confirm settlement" }).click();
     await expect(page.getByText("₹250").first()).toBeVisible(); // 400 - 150 = 250 outstanding
 
-    // 5. Verify CSV export works and contains our records
+    // 5. Mobile viewport layout & filter bottom-sheet verification
+    await page.setViewportSize({ width: 320, height: 568 });
+    for (const route of ["/dashboard", "/transactions", "/people", "/wallets", "/insights"]) {
+      await page.goto(route, { waitUntil: "networkidle" });
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth > document.documentElement.clientWidth
+      );
+      expect(overflow, `Horizontal overflow at 320px on ${route}`).toBe(false);
+    }
+
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto("/transactions", { waitUntil: "networkidle" });
+    await page.getByRole("button", { name: /Filters/i }).click();
+    await expect(page.getByRole("dialog", { name: "Filter activity" })).toBeVisible();
+    await page.getByRole("button", { name: "Show results" }).click();
+
+    // 6. Verify CSV export works and contains our records
     const exportRes = await page.request.get("/api/export");
     expect(exportRes.status()).toBe(200);
     const csvText = await exportRes.text();

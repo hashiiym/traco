@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MotionConfig } from "motion/react";
 import { useEffect, useState, type ReactNode } from "react";
 import { WifiOff } from "lucide-react";
+import { ToastHost } from "@/components/ui/mobile-overlays";
 
 export function Providers({ children }: { children: ReactNode }) {
   const [queryClient] = useState(
@@ -53,7 +54,7 @@ export function Providers({ children }: { children: ReactNode }) {
             </span>
           </div>
         )}
-        {children}
+        <ToastHost>{children}</ToastHost>
       </MotionConfig>
     </QueryClientProvider>
   );

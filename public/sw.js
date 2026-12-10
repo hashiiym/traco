@@ -1,10 +1,20 @@
-const CACHE_NAME = "traco-static-v1";
+const CACHE_NAME = "traco-static-v2";
 const PUBLIC_ASSETS = [
   "/",
   "/offline",
   "/manifest.webmanifest",
+  "/favicon.ico",
+  "/brand/logo-light.png",
+  "/brand/logo-dark.png",
+  "/brand/symbol-small.png",
+  "/brand/app-icon.png",
+  "/icons/favicon-16x16.png",
+  "/icons/favicon-32x32.png",
+  "/icons/apple-touch-icon.png",
   "/icons/icon-192.png",
-  "/icons/icon-512.png"
+  "/icons/icon-512.png",
+  "/icons/maskable-192.png",
+  "/icons/maskable-512.png"
 ];
 
 self.addEventListener("install", (event) => {
@@ -49,6 +59,8 @@ self.addEventListener("fetch", (event) => {
   if (
     url.pathname.startsWith("/_next/static/") ||
     url.pathname.startsWith("/icons/") ||
+    url.pathname.startsWith("/brand/") ||
+    url.pathname === "/favicon.ico" ||
     url.pathname === "/manifest.webmanifest" ||
     url.pathname === "/pdf.worker.min.mjs"
   ) {

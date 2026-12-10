@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { ArrowRight, FileText, Lock, ShieldCheck, Users, Wallet } from "lucide-react";
+import { BrandLogo } from "@/components/brand/brand-logo";
 import { auth } from "@/lib/auth/auth";
 
 export default async function LandingPage() {
@@ -8,12 +9,9 @@ export default async function LandingPage() {
   return (
     <div className="min-h-screen bg-[#EDEDED] text-[#171717]">
       <header className="mx-auto flex max-w-6xl items-center justify-between px-5 py-6 sm:px-8">
-        <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[#202123] text-sm font-bold text-white">
-            T
-          </div>
-          <span className="text-lg font-semibold tracking-tight">TRACO</span>
-        </div>
+        <Link href="/" aria-label="Traco home" className="py-1">
+          <BrandLogo variant="light" size="md" priority />
+        </Link>
 
         <div className="flex items-center gap-3">
           {session?.user ? (
@@ -71,9 +69,12 @@ export default async function LandingPage() {
 
           <div className="lg:col-span-5">
             <div className="rounded-[28px] bg-[#202123] p-7 text-white shadow-[0_12px_32px_rgba(16,16,16,0.14)]">
-              <div className="flex items-center justify-between text-xs text-white/70">
+              <div className="mb-4 flex items-center justify-between">
+                <BrandLogo variant="dark" size="sm" />
+                <span className="text-xs text-white/60">Sample preview</span>
+              </div>
+              <div className="text-xs text-white/70">
                 <span>Available balance</span>
-                <span>Sample preview</span>
               </div>
               <p className="mt-2 text-[38px] font-semibold leading-tight tracking-tight tabular-nums">
                 ₹4,620

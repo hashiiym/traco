@@ -10,6 +10,7 @@
   --traco-border: #dddddd;
   --traco-income: #67b54b;
   --traco-income-text: #3e7e26;
+  --traco-brand-accent: #67f542;
   --traco-warning: #df9b52;
   --traco-warning-text: #9c5b16;
   --traco-accent: #8197cf;
@@ -26,10 +27,28 @@ body {
     Roboto, Oxygen, Ubuntu, sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-y: contain;
+}
+
+button,
+a,
+input,
+select {
+  touch-action: manipulation;
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
 }
 
 /* Custom subtle scrollbars */

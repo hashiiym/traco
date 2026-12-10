@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Plus, Trash2, ArrowRight, CheckCircle2 } from "lucide-react";
+import { BrandLogo } from "@/components/brand/brand-logo";
 import { Button, Card, FieldLabel, Input, Select } from "@/components/ui/primitives";
 import { apiFetch, newOperationId } from "@/lib/utils/api-client";
 import { istDatetimeLocalToUtcIso, toIstDatetimeLocalValue } from "@/lib/utils/dates";
@@ -135,14 +136,17 @@ export function OnboardingWizard({
 
   return (
     <div className="mx-auto max-w-2xl">
-      <div className="mb-6 flex items-center justify-between">
-        <div>
-          <p className="text-xs font-medium text-[#737373]">TRACO SETUP • {email}</p>
+      <div className="mb-4">
+        <BrandLogo variant="light" size="sm" priority />
+      </div>
+      <div className="mb-6 flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <p className="truncate text-xs font-medium text-[#737373]">ACCOUNT SETUP • {email}</p>
           <h1 className="mt-1 text-2xl font-semibold tracking-tight text-[#171717]">
             Set up your personal ledger
           </h1>
         </div>
-        <span className="rounded-full border border-[#DDDDDD] bg-white px-3.5 py-1.5 text-xs font-medium tabular-nums">
+        <span className="shrink-0 whitespace-nowrap rounded-full border border-[#DDDDDD] bg-white px-3.5 py-1.5 text-xs font-medium tabular-nums">
           Step {step} of 3
         </span>
       </div>

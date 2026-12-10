@@ -85,14 +85,21 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
   providers,
   callbacks: {
     async signIn({ user, account, profile }) {
-      const email = (user.email ?? (profile?.email as string | undefined) ?? "")
+      const email = (
+        (profile?.email as string | undefined) ??
+        user.email ??
+        ""
+      )
         .trim()
         .toLowerCase();
       if (!email) return false;
 
       if (account?.provider === "google") {
-        const emailVerified = (profile as { email_verified?: boolean } | undefined)?.email_verified;
-        if (emailVerified === false) return false;
+        const googleProfile = profile as { email_verified?: boolean } | undefined;
+        // Require explicitly verified Google email before authorizing session
+        if (googleProfile?.email_verified !== true) {
+          return false;
+        }
       }
 
       const allowedEmail = getRealEnvValue(process.env.ALLOWED_EMAIL)?.toLowerCase();

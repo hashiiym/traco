@@ -14,9 +14,18 @@ import {
   SkeletonCard,
   StatusPill,
 } from "@/components/ui/primitives";
+import { BottomSheet, useToast } from "@/components/ui/mobile-overlays";
 import { apiFetch, newOperationId } from "@/lib/utils/api-client";
-import { formatIstDate, istDatetimeLocalToUtcIso, toIstDatetimeLocalValue } from "@/lib/utils/dates";
-import { formatPaiseForInput, formatPaiseToInr, parseInrToPaise } from "@/lib/utils/money";
+import {
+  formatIstDate,
+  istDatetimeLocalToUtcIso,
+  toIstDatetimeLocalValue,
+} from "@/lib/utils/dates";
+import {
+  formatPaiseForInput,
+  formatPaiseToInr,
+  parseInrToPaise,
+} from "@/lib/utils/money";
 import type {
   ContactSummary,
   DebtWithBalance,
@@ -40,6 +49,7 @@ export default function PersonLedgerPage({
 }) {
   const { id } = use(params);
   const queryClient = useQueryClient();
+  const { showToast } = useToast();
 
   const { data, isLoading, error } = useQuery({
     queryKey: ["contact", id],
@@ -87,7 +97,7 @@ export default function PersonLedgerPage({
 
   async function handleSettleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!settlingDebt) return;
+    if (!settlingDebt || submitting) return;
     setActionError(null);
     setSubmitting(true);
     try {
@@ -104,6 +114,7 @@ export default function PersonLedgerPage({
       });
       setSettlingDebt(null);
       setRepayNote("");
+      showToast("Settlement recorded", "success");
       await queryClient.invalidateQueries();
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Settlement failed");
@@ -113,12 +124,12 @@ export default function PersonLedgerPage({
   }
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <Link
             href="/people"
-            className="flex h-10 w-10 items-center justify-center rounded-full border border-[#DDDDDD] bg-white"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-[#DDDDDD] bg-white"
             aria-label="Back to People"
           >
             <ArrowLeft className="h-4 w-4" />
@@ -133,14 +144,14 @@ export default function PersonLedgerPage({
         <div className="flex gap-2">
           <Link
             href={`/transactions/new?type=lend&contactId=${contact.contact_id}`}
-            className="inline-flex min-h-[44px] items-center gap-2 rounded-full bg-[#202123] px-4 text-xs font-medium text-white"
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full bg-[#202123] px-4 text-xs font-medium text-white"
           >
             <Plus className="h-4 w-4" />
             <span>Lend</span>
           </Link>
           <Link
             href={`/transactions/new?type=borrow&contactId=${contact.contact_id}`}
-            className="inline-flex min-h-[44px] items-center gap-2 rounded-full border border-[#DDDDDD] bg-white px-4 text-xs font-medium text-[#171717]"
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-[#DDDDDD] bg-white px-4 text-xs font-medium text-[#171717]"
           >
             <Plus className="h-4 w-4" />
             <span>Borrow</span>
@@ -148,129 +159,38 @@ export default function PersonLedgerPage({
         </div>
       </header>
 
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-        <Card>
+      <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-5">
+        <Card className="p-3.5 sm:p-4">
           <span className="text-[11px] text-[#737373]">Total lent</span>
-          <p className="mt-1 text-lg font-semibold tabular-nums">
+          <p className="mt-1 text-base sm:text-lg font-semibold tabular-nums">
             {formatPaiseToInr(contact.total_lent_paise)}
           </p>
         </Card>
-        <Card>
+        <Card className="p-3.5 sm:p-4">
           <span className="text-[11px] text-[#737373]">Total borrowed</span>
-          <p className="mt-1 text-lg font-semibold tabular-nums">
+          <p className="mt-1 text-base sm:text-lg font-semibold tabular-nums">
             {formatPaiseToInr(contact.total_borrowed_paise)}
           </p>
         </Card>
-        <Card>
-          <span className="text-[11px] text-[#737373]">Outstanding receivable</span>
-          <p className="mt-1 text-lg font-semibold text-[#3E7E26] tabular-nums">
+        <Card className="p-3.5 sm:p-4">
+          <span className="text-[11px] text-[#737373]">Receivable</span>
+          <p className="mt-1 text-base sm:text-lg font-semibold text-[#3E7E26] tabular-nums">
             {formatPaiseToInr(contact.outstanding_receivable_paise)}
           </p>
         </Card>
-        <Card>
-          <span className="text-[11px] text-[#737373]">Outstanding payable</span>
-          <p className="mt-1 text-lg font-semibold text-[#962F2F] tabular-nums">
+        <Card className="p-3.5 sm:p-4">
+          <span className="text-[11px] text-[#737373]">Payable</span>
+          <p className="mt-1 text-base sm:text-lg font-semibold text-[#962F2F] tabular-nums">
             {formatPaiseToInr(contact.outstanding_payable_paise)}
           </p>
         </Card>
-        <Card>
-          <span className="text-[11px] text-[#737373]">Net display</span>
-          <p className="mt-1 text-lg font-semibold tabular-nums">
+        <Card className="col-span-2 p-3.5 sm:p-4 lg:col-span-1">
+          <span className="text-[11px] text-[#737373]">Net position</span>
+          <p className="mt-1 text-base sm:text-lg font-semibold tabular-nums">
             {formatPaiseToInr(contact.net_paise, { showSign: true })}
           </p>
         </Card>
       </div>
-
-      {settlingDebt && (
-        <Card className="border-[#202123]">
-          <form onSubmit={handleSettleSubmit} className="space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold">
-                {settlingDebt.direction === "lent"
-                  ? "Receive repayment"
-                  : "Repay borrowed money"}
-              </h2>
-              <span className="text-xs text-[#737373] tabular-nums">
-                Max: {formatPaiseToInr(settlingDebt.outstanding_paise)}
-              </span>
-            </div>
-
-            {actionError && (
-              <div className="rounded-2xl bg-[#B84545]/10 px-4 py-2.5 text-xs text-[#962F2F]">
-                {actionError}
-              </div>
-            )}
-
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div>
-                <FieldLabel>Amount (₹)</FieldLabel>
-                <Input
-                  inputMode="decimal"
-                  value={repayAmount}
-                  onChange={(e) => setRepayAmount(e.target.value)}
-                  required
-                />
-              </div>
-              <div>
-                <FieldLabel>
-                  {settlingDebt.direction === "lent" ? "Receiving wallet" : "Source wallet"}
-                </FieldLabel>
-                <Select
-                  value={repayWalletId}
-                  onChange={(e) => setRepayWalletId(e.target.value)}
-                  required
-                >
-                  {wallets.map((w) => (
-                    <option key={w.wallet_id} value={w.wallet_id}>
-                      {w.name}
-                    </option>
-                  ))}
-                </Select>
-              </div>
-              <div>
-                <FieldLabel>Payment method</FieldLabel>
-                <Select
-                  value={repayMethod}
-                  onChange={(e) => setRepayMethod(e.target.value as PaymentMethod)}
-                >
-                  <option value="gpay">Google Pay</option>
-                  <option value="cash">Cash</option>
-                  <option value="upi">UPI</option>
-                  <option value="bank_transfer">Bank transfer</option>
-                </Select>
-              </div>
-              <div>
-                <FieldLabel>Date &amp; time (IST)</FieldLabel>
-                <Input
-                  type="datetime-local"
-                  value={repayDateLocal}
-                  onChange={(e) => setRepayDateLocal(e.target.value)}
-                  required
-                />
-              </div>
-            </div>
-
-            <div>
-              <FieldLabel>Note (optional)</FieldLabel>
-              <Input value={repayNote} onChange={(e) => setRepayNote(e.target.value)} />
-            </div>
-
-            <div className="flex justify-end gap-2">
-              <Button
-                type="button"
-                variant="secondary"
-                onClick={() => setSettlingDebt(null)}
-              >
-                Cancel
-              </Button>
-              <Button type="submit" disabled={submitting}>
-                <CheckCircle2 className="h-4 w-4" />
-                <span>{submitting ? "Saving..." : "Confirm settlement"}</span>
-              </Button>
-            </div>
-          </form>
-        </Card>
-      )}
 
       <Card>
         <h2 className="text-base font-semibold">Debts &amp; partial repayments</h2>
@@ -284,12 +204,17 @@ export default function PersonLedgerPage({
               const debtSettlements = settlements.filter(
                 (s) => s.debt_id === debt.debt_id
               );
+              const pctSettled =
+                debt.original_amount_paise > 0
+                  ? Math.round((debt.repaid_paise * 100) / debt.original_amount_paise)
+                  : 0;
+
               return (
                 <div
                   key={debt.debt_id}
-                  className="rounded-2xl border border-[#DDDDDD] p-4"
+                  className="rounded-2xl border border-[#DDDDDD] p-4 space-y-3"
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
                       <div className="flex items-center gap-2">
                         <span className="text-sm font-semibold">
@@ -318,7 +243,11 @@ export default function PersonLedgerPage({
                     </div>
 
                     {debt.outstanding_paise > 0 && (
-                      <Button size="sm" onClick={() => openSettle(debt)}>
+                      <Button
+                        size="sm"
+                        onClick={() => openSettle(debt)}
+                        className="w-full sm:w-auto"
+                      >
                         {debt.direction === "lent"
                           ? "Receive repayment"
                           : "Repay debt"}
@@ -326,8 +255,15 @@ export default function PersonLedgerPage({
                     )}
                   </div>
 
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#EDEDED]">
+                    <div
+                      className="h-full rounded-full bg-[#202123]"
+                      style={{ width: `${Math.min(100, pctSettled)}%` }}
+                    />
+                  </div>
+
                   {debtSettlements.length > 0 && (
-                    <div className="mt-3 border-t border-[#EDEDED] pt-2.5 space-y-1 text-xs text-[#737373]">
+                    <div className="border-t border-[#EDEDED] pt-2.5 space-y-1 text-xs text-[#737373]">
                       {debtSettlements.map((s) => (
                         <div key={s.settlement_id} className="flex justify-between">
                           <span>Repayment on {formatIstDate(s.settled_at)}</span>
@@ -344,6 +280,105 @@ export default function PersonLedgerPage({
           </div>
         )}
       </Card>
+
+      <BottomSheet
+        open={Boolean(settlingDebt)}
+        onClose={() => setSettlingDebt(null)}
+        title={
+          settlingDebt?.direction === "lent"
+            ? "Receive repayment"
+            : "Repay borrowed money"
+        }
+        subtitle={
+          settlingDebt
+            ? `Outstanding: ${formatPaiseToInr(settlingDebt.outstanding_paise)}`
+            : undefined
+        }
+      >
+        {settlingDebt && (
+          <form onSubmit={handleSettleSubmit} className="space-y-3.5">
+            {actionError && (
+              <div className="rounded-2xl bg-[#B84545]/10 px-4 py-2.5 text-xs text-[#962F2F]">
+                {actionError}
+              </div>
+            )}
+
+            <div>
+              <FieldLabel>Amount (₹)</FieldLabel>
+              <Input
+                inputMode="decimal"
+                autoFocus
+                value={repayAmount}
+                onChange={(e) => setRepayAmount(e.target.value)}
+                required
+              />
+            </div>
+
+            <div>
+              <FieldLabel>
+                {settlingDebt.direction === "lent"
+                  ? "Receiving wallet"
+                  : "Source wallet"}
+              </FieldLabel>
+              <Select
+                value={repayWalletId}
+                onChange={(e) => setRepayWalletId(e.target.value)}
+                required
+              >
+                {wallets.map((w) => (
+                  <option key={w.wallet_id} value={w.wallet_id}>
+                    {w.name}
+                  </option>
+                ))}
+              </Select>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <FieldLabel>Payment method</FieldLabel>
+                <Select
+                  value={repayMethod}
+                  onChange={(e) => setRepayMethod(e.target.value as PaymentMethod)}
+                >
+                  <option value="gpay">Google Pay</option>
+                  <option value="cash">Cash</option>
+                  <option value="upi">UPI</option>
+                  <option value="bank_transfer">Bank transfer</option>
+                </Select>
+              </div>
+              <div>
+                <FieldLabel>Date &amp; time (IST)</FieldLabel>
+                <Input
+                  type="datetime-local"
+                  value={repayDateLocal}
+                  onChange={(e) => setRepayDateLocal(e.target.value)}
+                  required
+                />
+              </div>
+            </div>
+
+            <div>
+              <FieldLabel>Note (optional)</FieldLabel>
+              <Input value={repayNote} onChange={(e) => setRepayNote(e.target.value)} />
+            </div>
+
+            <div className="flex gap-2 pt-2">
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => setSettlingDebt(null)}
+                className="flex-1"
+              >
+                Cancel
+              </Button>
+              <Button type="submit" disabled={submitting} className="flex-1">
+                <CheckCircle2 className="h-4 w-4" />
+                <span>{submitting ? "Saving..." : "Confirm settlement"}</span>
+              </Button>
+            </div>
+          </form>
+        )}
+      </BottomSheet>
     </div>
   );
 }

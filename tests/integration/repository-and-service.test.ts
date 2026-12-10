@@ -262,4 +262,76 @@ describe("TracoService integration (persistence, concurrency, idempotency)", () 
     expect(sig1).toHaveLength(64);
     expect(sig1).not.toBe(sig3);
   });
+
+  it("handles atomic transaction correction and prevents double-voiding", async () => {
+    const user = await service.ensureUser({
+      google_subject: "sub_corr",
+      email: "corr@example.com",
+      display_name: "Corr",
+    });
+    await service.completeOnboarding(user.user_id, {
+      operation_id: "op_onboard_corr",
+      display_name: "Corr",
+      opening_balance_at: "2026-12-01T00:00:00.000Z",
+      cash_wallet_name: "Cash",
+      cash_opening_balance_paise: 100000,
+      bank_wallets: [
+        {
+          name: "Bank",
+          type: "bank",
+          bank_name: "SBI",
+          masked_identifier: "XXXX0001",
+          opening_balance_paise: 200000,
+        },
+      ],
+      existing_debts: [],
+    });
+    const wallets = await service.getWalletsWithBalances(user.user_id);
+    const cash = wallets.find((w) => w.type === "cash")!;
+
+    const created = await service.createTransaction(user.user_id, {
+      operation_id: "op_tx_initial",
+      type: "expense",
+      amount_paise: 40000,
+      source_wallet_id: cash.wallet_id,
+      destination_wallet_id: "",
+      category_id: `cat_${user.user_id.slice(0, 8)}_food-dining`,
+      contact_id: "",
+      debt_id: "",
+      payment_method: "cash",
+      merchant: "Canteen",
+      note: "",
+      occurred_at: "2026-12-05T10:00:00.000Z",
+    });
+
+    const corrected = await service.correctTransaction(
+      user.user_id,
+      created.transaction.transaction_id,
+      {
+        operation_id: "op_tx_correct",
+        amount_paise: 25000,
+        merchant: "Canteen Revised",
+      }
+    );
+    expect(corrected.transaction.amount_paise).toBe(25000);
+
+    let after = await service.getWalletsWithBalances(user.user_id);
+    expect(after.find((w) => w.wallet_id === cash.wallet_id)?.current_balance_paise).toBe(75000);
+
+    await service.voidTransaction(
+      user.user_id,
+      corrected.transaction.transaction_id,
+      "op_tx_void"
+    );
+    after = await service.getWalletsWithBalances(user.user_id);
+    expect(after.find((w) => w.wallet_id === cash.wallet_id)?.current_balance_paise).toBe(100000);
+
+    await expect(
+      service.voidTransaction(
+        user.user_id,
+        corrected.transaction.transaction_id,
+        "op_tx_void_again"
+      )
+    ).rejects.toThrow(DomainConflictError);
+  });
 });

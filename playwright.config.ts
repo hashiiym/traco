@@ -7,7 +7,7 @@ export default defineConfig({
   retries: 0,
   reporter: [["list"], ["html", { open: "never" }]],
   use: {
-    baseURL: "http://localhost:3100",
+    baseURL: "http://localhost:3000",
     trace: "on-first-retry",
   },
   projects: [
@@ -17,12 +17,13 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: "npx next dev -p 3100",
-    url: "http://localhost:3100",
+    command: "npx next dev -p 3000",
+    url: "http://localhost:3000",
     reuseExistingServer: false,
     timeout: 120_000,
     env: {
       TRACO_DEV_MODE: "true",
+      ALLOWED_EMAIL: "e2e@traco.local",
     },
   },
 });

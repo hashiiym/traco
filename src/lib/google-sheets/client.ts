@@ -1,9 +1,11 @@
 import { JWT } from "google-auth-library";
+import { getValidatedSheetsReadEnv } from "@/lib/config/env";
 import {
   ALL_SHEET_NAMES,
   deserializeSheetRows,
   SCHEMA_VERSION,
   SHEET_HEADERS,
+  validateSheetHeader,
   type SheetName,
 } from "./schema";
 import type { DatabaseSnapshot } from "@/types/domain";
@@ -18,28 +20,23 @@ export class SheetsQuotaError extends Error {
   }
 }
 
-function getServiceConfig() {
-  const sheetId = process.env.GOOGLE_SHEET_ID;
-  const clientEmail = process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL;
-  const privateKey = process.env.GOOGLE_PRIVATE_KEY?.replace(/\\n/g, "\n");
-
-  if (!sheetId || !clientEmail || !privateKey) {
-    throw new Error("Google Sheets service account credentials are not configured.");
-  }
-
-  return { sheetId, clientEmail, privateKey };
-}
-
 let cachedAuthClient: JWT | null = null;
+let cachedEmail: string | null = null;
 
 async function getAccessToken(): Promise<{ token: string; sheetId: string }> {
-  const { sheetId, clientEmail, privateKey } = getServiceConfig();
-  if (!cachedAuthClient) {
+  const {
+    GOOGLE_SHEET_ID: sheetId,
+    GOOGLE_SERVICE_ACCOUNT_EMAIL: clientEmail,
+    GOOGLE_PRIVATE_KEY: privateKey,
+  } = getValidatedSheetsReadEnv();
+
+  if (!cachedAuthClient || cachedEmail !== clientEmail) {
     cachedAuthClient = new JWT({
       email: clientEmail,
       key: privateKey,
       scopes: SHEETS_SCOPES,
     });
+    cachedEmail = clientEmail;
   }
   const res = await cachedAuthClient.getAccessToken();
   if (!res.token) {
@@ -110,8 +107,7 @@ export async function readFullSnapshotFromSheets(): Promise<DatabaseSnapshot> {
   });
 
   if (!res.ok) {
-    const body = await res.text();
-    throw new Error(`Google Sheets read failed (${res.status}): ${body.slice(0, 200)}`);
+    throw new Error(`Google Sheets read failed (HTTP ${res.status})`);
   }
 
   const data = (await res.json()) as { valueRanges?: ValueRange[] };
@@ -140,12 +136,53 @@ export async function readFullSnapshotFromSheets(): Promise<DatabaseSnapshot> {
 }
 
 /**
+ * Verifies Google Sheets connectivity and validates all 14 versioned headers
+ * without returning or logging any credentials, IDs, or private records.
+ */
+export async function verifyGoogleSheetsConnectivity(): Promise<{
+  ok: boolean;
+  sheets_verified: number;
+  schema_version: string;
+}> {
+  const { token, sheetId } = await getAccessToken();
+  const rangesQuery = ALL_SHEET_NAMES.map(
+    (name) => `ranges=${encodeURIComponent(`${name}!1:1`)}`
+  ).join("&");
+
+  const res = await fetchWithRetry(
+    `${SHEETS_API_BASE}/${encodeURIComponent(sheetId)}/values:batchGet?${rangesQuery}`,
+    {
+      method: "GET",
+      headers: { Authorization: `Bearer ${token}` },
+    }
+  );
+
+  if (!res.ok) {
+    throw new Error(`Google Sheets connectivity check failed (HTTP ${res.status})`);
+  }
+
+  const data = (await res.json()) as { valueRanges?: ValueRange[] };
+  const ranges = data.valueRanges ?? [];
+
+  ALL_SHEET_NAMES.forEach((name, idx) => {
+    validateSheetHeader(name, ranges[idx]?.values?.[0]);
+  });
+
+  return {
+    ok: true,
+    sheets_verified: ALL_SHEET_NAMES.length,
+    schema_version: SCHEMA_VERSION,
+  };
+}
+
+/**
  * Ensures all 14 TRACO_DATABASE sheets exist with exact versioned headers.
  * Safe to run idempotently via `npm run db:setup`.
  */
 export async function ensureSpreadsheetSchema(): Promise<{
   createdSheets: SheetName[];
   initializedHeaders: SheetName[];
+  validatedSheets: SheetName[];
 }> {
   const { token, sheetId } = await getAccessToken();
 
@@ -154,7 +191,7 @@ export async function ensureSpreadsheetSchema(): Promise<{
     { method: "GET", headers: { Authorization: `Bearer ${token}` } }
   );
   if (!metaRes.ok) {
-    throw new Error(`Failed to fetch spreadsheet metadata: ${metaRes.status}`);
+    throw new Error(`Failed to fetch spreadsheet metadata (HTTP ${metaRes.status})`);
   }
   const meta = (await metaRes.json()) as {
     sheets?: Array<{ properties?: { title?: string } }>;
@@ -183,12 +220,12 @@ export async function ensureSpreadsheetSchema(): Promise<{
       }
     );
     if (!batchRes.ok) {
-      throw new Error(`Failed to create missing sheets: ${batchRes.status}`);
+      throw new Error(`Failed to create missing sheets (HTTP ${batchRes.status})`);
     }
     createdSheets.push(...missingSheets);
   }
 
-  // Check and initialize header rows where empty
+  // Check and initialize header rows where empty; validate existing ones
   const rangesQuery = ALL_SHEET_NAMES.map(
     (name) => `ranges=${encodeURIComponent(`${name}!1:1`)}`
   ).join("&");
@@ -197,10 +234,11 @@ export async function ensureSpreadsheetSchema(): Promise<{
     { method: "GET", headers: { Authorization: `Bearer ${token}` } }
   );
   if (!hdrRes.ok) {
-    throw new Error(`Failed to read sheet headers: ${hdrRes.status}`);
+    throw new Error(`Failed to read sheet headers (HTTP ${hdrRes.status})`);
   }
   const hdrData = (await hdrRes.json()) as { valueRanges?: ValueRange[] };
   const initializedHeaders: SheetName[] = [];
+  const validatedSheets: SheetName[] = [];
   const updates: Array<{ range: string; values: string[][] }> = [];
 
   ALL_SHEET_NAMES.forEach((name, idx) => {
@@ -211,6 +249,9 @@ export async function ensureSpreadsheetSchema(): Promise<{
         values: [[...SHEET_HEADERS[name]]],
       });
       initializedHeaders.push(name);
+    } else {
+      validateSheetHeader(name, row);
+      validatedSheets.push(name);
     }
   });
 
@@ -230,26 +271,45 @@ export async function ensureSpreadsheetSchema(): Promise<{
       }
     );
     if (!updRes.ok) {
-      throw new Error(`Failed to initialize sheet headers: ${updRes.status}`);
+      throw new Error(`Failed to initialize sheet headers (HTTP ${updRes.status})`);
     }
   }
 
-  // Ensure schema_version setting exists if Settings was newly initialized
-  if (initializedHeaders.includes("Settings")) {
-    await fetchWithRetry(
-      `${SHEETS_API_BASE}/${encodeURIComponent(sheetId)}/values/Settings!A:D:append?valueInputOption=RAW`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          values: [["system", "schema_version", SCHEMA_VERSION, new Date().toISOString()]],
-        }),
-      }
+  // Ensure schema_version setting exists idempotently
+  const settingsRes = await fetchWithRetry(
+    `${SHEETS_API_BASE}/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(
+      "Settings!A:D"
+    )}?valueRenderOption=UNFORMATTED_VALUE`,
+    { method: "GET", headers: { Authorization: `Bearer ${token}` } }
+  );
+  if (settingsRes.ok) {
+    const settingsJson = (await settingsRes.json()) as { values?: unknown[][] };
+    const settingsRows = deserializeSheetRows<{
+      user_id: string;
+      setting_key: string;
+      setting_value: string;
+    }>("Settings", settingsJson.values);
+    const hasSchemaVersion = settingsRows.some(
+      (r) => r.user_id === "system" && r.setting_key === "schema_version"
     );
+    if (!hasSchemaVersion) {
+      await fetchWithRetry(
+        `${SHEETS_API_BASE}/${encodeURIComponent(
+          sheetId
+        )}/values/Settings!A:D:append?valueInputOption=RAW`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            values: [["system", "schema_version", SCHEMA_VERSION, new Date().toISOString()]],
+          }),
+        }
+      );
+    }
   }
 
-  return { createdSheets, initializedHeaders };
+  return { createdSheets, initializedHeaders, validatedSheets };
 }

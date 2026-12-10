@@ -113,23 +113,23 @@ export default function BudgetsPage() {
           aria-label="Budget month"
           value={month}
           onChange={(e) => setMonth(e.target.value)}
-          className="min-h-[44px] rounded-full border border-[#DDDDDD] bg-white px-4 text-xs font-medium"
+          className="min-h-[44px] rounded-full border border-[#DDDDDD] bg-white px-4 text-base sm:text-xs font-medium"
         />
       </header>
 
       {data && (
-        <div className="grid gap-4 sm:grid-cols-2">
-          <Card>
-            <span className="text-xs text-[#737373]">Net expenses ({data.month})</span>
-            <p className="mt-1 text-2xl font-semibold tabular-nums">
+        <div className="grid grid-cols-2 gap-3">
+          <Card className="p-3.5 sm:p-5">
+            <span className="text-[11px] sm:text-xs text-[#737373]">Net ({data.month})</span>
+            <p className="mt-1 text-lg sm:text-2xl font-semibold tabular-nums">
               {formatPaiseToInr(data.utilizations.total_net_expense_paise)}
             </p>
           </Card>
-          <Card>
-            <span className="text-xs text-[#737373]">
-              Previous month ({data.previous_month})
+          <Card className="p-3.5 sm:p-5">
+            <span className="text-[11px] sm:text-xs text-[#737373]">
+              Prev ({data.previous_month})
             </span>
-            <p className="mt-1 text-2xl font-semibold tabular-nums text-[#737373]">
+            <p className="mt-1 text-lg sm:text-2xl font-semibold tabular-nums text-[#737373]">
               {formatPaiseToInr(data.previous_total_net_expense_paise)}
             </p>
           </Card>

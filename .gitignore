@@ -17,6 +17,7 @@ test-results/
 .env
 .env*.local
 .traco-local/
+Traco-Brand-Assets/
 
 # OS & Editor
 .DS_Store

@@ -15,6 +15,7 @@ import {
   SkeletonCard,
   StatusPill,
 } from "@/components/ui/primitives";
+import { ConfirmDialog, useToast } from "@/components/ui/mobile-overlays";
 import { TRANSACTION_TYPE_LABELS } from "@/components/transactions/tx-helpers";
 import { apiFetch, newOperationId } from "@/lib/utils/api-client";
 import {
@@ -62,7 +63,9 @@ function TransactionEditCard({
   );
   const [saving, setSaving] = useState(false);
   const [voiding, setVoiding] = useState(false);
+  const [confirmVoidOpen, setConfirmVoidOpen] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const { showToast } = useToast();
 
   const isDebtTx =
     tx.type === "lend" ||
@@ -91,6 +94,7 @@ function TransactionEditCard({
           }),
         }
       );
+      showToast("Transaction corrected", "success");
       await queryClient.invalidateQueries();
       router.push(`/transactions/${updated.transaction.transaction_id}`);
       router.refresh();
@@ -110,12 +114,14 @@ function TransactionEditCard({
           method: "DELETE",
         }
       );
+      showToast("Transaction voided", "success");
       await queryClient.invalidateQueries();
       router.push("/transactions");
       router.refresh();
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Failed to void transaction");
       setVoiding(false);
+      setConfirmVoidOpen(false);
     }
   }
 
@@ -206,7 +212,7 @@ function TransactionEditCard({
               <Button
                 type="button"
                 variant="danger"
-                onClick={handleVoid}
+                onClick={() => setConfirmVoidOpen(true)}
                 disabled={voiding || saving}
               >
                 <Trash2 className="h-4 w-4" />
@@ -226,7 +232,12 @@ function TransactionEditCard({
                 : "Debt transactions are locked for direct editing to preserve repayment consistency. You may void it if no active repayments exist."}
             </p>
             {!isVoided && (
-              <Button type="button" variant="danger" onClick={handleVoid} disabled={voiding}>
+              <Button
+                type="button"
+                variant="danger"
+                onClick={() => setConfirmVoidOpen(true)}
+                disabled={voiding}
+              >
                 <Trash2 className="h-4 w-4" />
                 <span>{voiding ? "Voiding..." : "Void debt transaction"}</span>
               </Button>
@@ -234,6 +245,16 @@ function TransactionEditCard({
           </div>
         )}
       </Card>
+
+      <ConfirmDialog
+        open={confirmVoidOpen}
+        onClose={() => setConfirmVoidOpen(false)}
+        onConfirm={handleVoid}
+        title="Void this transaction?"
+        description="Voiding reverses this transaction on the ledger and updates affected wallet balances immediately."
+        confirmLabel="Void transaction"
+        loading={voiding}
+      />
     </>
   );
 }

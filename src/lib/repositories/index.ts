@@ -1,16 +1,11 @@
 import { GoogleSheetsRepository } from "./sheets-repository";
 import { LocalJsonRepository } from "./local-repository";
-import { getRealEnvValue } from "@/lib/utils/env";
+import { getSafeEnvDiagnostics } from "@/lib/config/env";
 import type { TracoRepository } from "./types";
 
 export function isGoogleSheetsConfigured(): boolean {
-  return Boolean(
-    getRealEnvValue(process.env.GOOGLE_SHEET_ID) &&
-      getRealEnvValue(process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL) &&
-      getRealEnvValue(process.env.GOOGLE_PRIVATE_KEY) &&
-      getRealEnvValue(process.env.APPS_SCRIPT_URL) &&
-      getRealEnvValue(process.env.APPS_SCRIPT_SIGNING_SECRET)
-  );
+  const diag = getSafeEnvDiagnostics();
+  return diag.sheets_read_ready && diag.apps_script_ready;
 }
 
 let cachedRepo: TracoRepository | null = null;

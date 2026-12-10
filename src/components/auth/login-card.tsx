@@ -4,6 +4,7 @@ import { signIn } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { AlertCircle, ArrowRight, Lock, ShieldCheck } from "lucide-react";
+import { BrandLogo } from "@/components/brand/brand-logo";
 import { Button, Card, FieldLabel, Input } from "@/components/ui/primitives";
 
 export function LoginCard({
@@ -56,16 +57,11 @@ export function LoginCard({
 
   return (
     <Card className="w-full max-w-md rounded-[28px] p-7">
-      <div className="flex items-center gap-3">
-        <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[#202123] text-base font-bold text-white">
-          T
-        </div>
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight text-[#171717]">
-            Sign in to TRACO
-          </h1>
-          <p className="text-xs text-[#737373]">Money, made clear.</p>
-        </div>
+      <div className="space-y-3">
+        <BrandLogo variant="light" size="lg" showTagline priority />
+        <h1 className="text-xl font-semibold tracking-tight text-[#171717]">
+          Sign in to Traco
+        </h1>
       </div>
 
       {errorMessage && (

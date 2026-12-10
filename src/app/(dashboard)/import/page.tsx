@@ -20,6 +20,7 @@ import {
   Select,
   StatusPill,
 } from "@/components/ui/primitives";
+import { BottomSheet, useToast } from "@/components/ui/mobile-overlays";
 import {
   extractAndParseGooglePayPdf,
   PdfPasswordRequiredError,
@@ -84,6 +85,7 @@ interface CommitSummary {
 
 export default function ImportPage() {
   const queryClient = useQueryClient();
+  const { showToast } = useToast();
 
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [pdfPassword, setPdfPassword] = useState("");
@@ -104,9 +106,20 @@ export default function ImportPage() {
   const [categories, setCategories] = useState<CategoryRecord[]>([]);
   const [alreadyImportedNote, setAlreadyImportedNote] = useState<string | null>(null);
 
+  const [confirmSheetOpen, setConfirmSheetOpen] = useState(false);
   const [committing, setCommitting] = useState(false);
   const [commitSummary, setCommitSummary] = useState<CommitSummary | null>(null);
   const [opId, setOpId] = useState(() => newOperationId());
+
+  const currentStep = commitSummary
+    ? 5
+    : confirmSheetOpen
+    ? 4
+    : rows.length > 0
+    ? 3
+    : extracting
+    ? 2
+    : 1;
 
   async function processFile(file: File, password?: string) {
     setError(null);
@@ -206,10 +219,13 @@ export default function ImportPage() {
   const activeNewRows = visibleRows.filter(
     (r) => !r.skip && r.status === "completed" && !r.link_transaction_id
   );
+  const linkedRows = visibleRows.filter(
+    (r) => !r.skip && r.status === "completed" && Boolean(r.link_transaction_id)
+  );
+  const skippedRows = visibleRows.filter((r) => r.skip || r.status !== "completed");
   const potentialDuplicates = visibleRows.filter(
     (r) => r.duplicate.status !== "unique"
   );
-  const failedOrPending = visibleRows.filter((r) => r.status !== "completed");
   const needingReview = visibleRows.filter((r) => r.needs_review && !r.skip);
 
   const totalReceived = activeNewRows
@@ -221,6 +237,7 @@ export default function ImportPage() {
   const expectedNetMovement = totalReceived - totalPaid;
 
   async function handleCommit() {
+    if (committing) return;
     setError(null);
     setCommitting(true);
     try {
@@ -255,9 +272,11 @@ export default function ImportPage() {
         }),
       });
 
+      setConfirmSheetOpen(false);
       setCommitSummary(summary);
       setRows([]);
       setSelectedFile(null);
+      showToast("Statement imported", "success");
       await queryClient.invalidateQueries();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not commit import");
@@ -267,14 +286,14 @@ export default function ImportPage() {
   }
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">
             Import Google Pay PDF
           </h1>
           <p className="text-xs text-[#737373]">
-            Processed 100% locally in your browser. Original PDFs never leave your device.
+            Processed locally in your browser. Raw PDFs are never uploaded.
           </p>
         </div>
         <Link
@@ -282,23 +301,54 @@ export default function ImportPage() {
           className="inline-flex min-h-[44px] items-center gap-2 rounded-full border border-[#DDDDDD] bg-white px-4 text-xs font-medium text-[#171717] hover:bg-[#F7F7F7]"
         >
           <History className="h-4 w-4" />
-          <span>Import history</span>
+          <span>History</span>
         </Link>
       </header>
 
+      {/* 5-Step Progress Indicator */}
+      <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+        {[
+          [1, "Select"],
+          [2, "Extract"],
+          [3, "Review"],
+          [4, "Confirm"],
+          [5, "Done"],
+        ].map(([num, label]) => {
+          const stepNum = Number(num);
+          const active = currentStep === stepNum;
+          const completed = currentStep > stepNum;
+          return (
+            <span
+              key={label}
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium ${
+                active
+                  ? "bg-[#202123] text-white"
+                  : completed
+                  ? "bg-[#67B54B]/15 text-[#3E7E26]"
+                  : "bg-white text-[#737373] border border-[#DDDDDD]"
+              }`}
+            >
+              <span>{stepNum}.</span>
+              <span>{label}</span>
+            </span>
+          );
+        })}
+      </div>
+
+      {/* Step 1 & 2: File Selection & Local Extraction */}
       <Card className="space-y-4">
-        <div className="flex items-center gap-2 text-xs text-[#3E7E26]">
-          <ShieldCheck className="h-4 w-4" />
+        <div className="flex items-start gap-2.5 text-xs text-[#3E7E26]">
+          <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" />
           <span>
-            Privacy guarantee: PDF text extraction runs in your browser. Only selected,
-            normalized transactions are saved.
+            Privacy guarantee: PDF text extraction runs locally in your browser.
+            Only selected, normalized records are saved.
           </span>
         </div>
 
-        <label className="flex cursor-pointer flex-col items-center justify-center rounded-[20px] border border-dashed border-[#CCCCCC] bg-[#FAFAFA] px-6 py-8 text-center transition-colors hover:border-[#202123]">
-          <FileUp className="h-7 w-7 text-[#171717]" />
-          <span className="mt-2 text-sm font-medium">
-            {selectedFile ? selectedFile.name : "Select Google Pay PDF statement"}
+        <label className="flex min-h-[144px] cursor-pointer flex-col items-center justify-center rounded-[20px] border border-dashed border-[#CCCCCC] bg-[#FAFAFA] px-5 py-7 text-center transition-colors active:bg-[#F2F2F2] hover:border-[#202123]">
+          <FileUp className="h-8 w-8 text-[#171717]" />
+          <span className="mt-2.5 text-sm font-semibold text-[#171717]">
+            {selectedFile ? selectedFile.name : "Tap to select Google Pay PDF"}
           </span>
           <span className="mt-1 text-xs text-[#737373]">
             PDF up to 15 MB / 250 pages • INR statements
@@ -318,8 +368,8 @@ export default function ImportPage() {
         </label>
 
         {needsPassword && selectedFile && (
-          <div className="flex flex-wrap items-end gap-2 rounded-2xl border border-[#DDDDDD] bg-[#F7F7F7] p-4">
-            <div className="flex-1 min-w-[200px]">
+          <div className="space-y-3 rounded-2xl border border-[#DDDDDD] bg-[#F7F7F7] p-4">
+            <div>
               <FieldLabel>
                 <span className="inline-flex items-center gap-1">
                   <Lock className="h-3.5 w-3.5" /> PDF Password (stays local)
@@ -334,6 +384,7 @@ export default function ImportPage() {
             </div>
             <Button
               type="button"
+              className="w-full sm:w-auto"
               onClick={() => processFile(selectedFile, pdfPassword)}
               disabled={extracting}
             >
@@ -343,9 +394,14 @@ export default function ImportPage() {
         )}
 
         {extracting && (
-          <p className="text-sm text-[#737373]">
-            Extracting and classifying statement rows locally...
-          </p>
+          <div className="space-y-2 rounded-2xl bg-[#F7F7F7] p-4">
+            <p className="text-sm font-medium text-[#171717]">
+              Extracting transactions locally...
+            </p>
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#DDDDDD]">
+              <div className="h-full w-2/3 animate-pulse rounded-full bg-[#202123]" />
+            </div>
+          </div>
         )}
 
         {error && (
@@ -373,13 +429,14 @@ export default function ImportPage() {
         )}
       </Card>
 
+      {/* Step 5: Import Results */}
       {commitSummary && (
-        <Card className="border-[#67B54B] space-y-3">
+        <Card className="space-y-4 border-[#67B54B]">
           <div className="flex items-center gap-2 text-[#3E7E26]">
-            <CheckCircle2 className="h-5 w-5" />
+            <CheckCircle2 className="h-5 w-5 shrink-0" />
             <h2 className="text-base font-semibold">Import completed</h2>
           </div>
-          <div className="grid gap-3 sm:grid-cols-4 text-sm">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 text-sm">
             <div>
               <span className="text-xs text-[#737373]">Imported</span>
               <p className="font-semibold tabular-nums">{commitSummary.imported_count}</p>
@@ -389,71 +446,63 @@ export default function ImportPage() {
               <p className="font-semibold tabular-nums">{commitSummary.skipped_count}</p>
             </div>
             <div>
-              <span className="text-xs text-[#737373]">Linked to manual</span>
+              <span className="text-xs text-[#737373]">Linked</span>
               <p className="font-semibold tabular-nums">{commitSummary.linked_count}</p>
             </div>
             <div>
-              <span className="text-xs text-[#737373]">Net wallet impact</span>
+              <span className="text-xs text-[#737373]">Net impact</span>
               <p className="font-semibold tabular-nums">
                 {formatPaiseToInr(commitSummary.net_impact_paise, { showSign: true })}
               </p>
             </div>
           </div>
-          <div className="flex gap-2 pt-2">
+          <div className="flex flex-col gap-2 sm:flex-row">
             <Link
               href="/dashboard"
-              className="inline-flex min-h-[44px] items-center rounded-full bg-[#202123] px-5 text-xs font-medium text-white"
+              className="inline-flex min-h-[44px] items-center justify-center rounded-full bg-[#202123] px-5 text-xs font-medium text-white"
             >
-              View dashboard
+              Back to dashboard
             </Link>
             <Link
-              href="/import/history"
-              className="inline-flex min-h-[44px] items-center rounded-full border border-[#DDDDDD] bg-white px-5 text-xs font-medium text-[#171717]"
+              href="/transactions"
+              className="inline-flex min-h-[44px] items-center justify-center rounded-full border border-[#DDDDDD] bg-white px-5 text-xs font-medium text-[#171717]"
             >
-              Import history
+              View activity
             </Link>
           </div>
         </Card>
       )}
 
+      {/* Step 3: Mobile Review Cards */}
       {rows.length > 0 && (
         <>
-          {/* Preview Summary */}
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <Card>
-              <span className="text-xs text-[#737373]">Detected / New</span>
+          <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
+            <Card className="p-3.5 sm:p-4">
+              <span className="text-[11px] text-[#737373]">New to import</span>
               <p className="mt-1 text-xl font-semibold tabular-nums">
-                {visibleRows.length} / {activeNewRows.length}
-              </p>
-              <span className="text-[11px] text-[#737373]">
-                {needingReview.length} needing review
-              </span>
-            </Card>
-            <Card>
-              <span className="text-xs text-[#737373]">Duplicates / Failed</span>
-              <p className="mt-1 text-xl font-semibold tabular-nums">
-                {potentialDuplicates.length} / {failedOrPending.length}
-              </p>
-              <span className="text-[11px] text-[#737373]">
-                Failed never affect balances
-              </span>
-            </Card>
-            <Card>
-              <span className="text-xs text-[#737373]">Money received / paid</span>
-              <p className="mt-1 text-base font-semibold tabular-nums">
-                <span className="text-[#3E7E26]">+{formatPaiseToInr(totalReceived)}</span>{" "}
-                / -{formatPaiseToInr(totalPaid)}
+                {activeNewRows.length}
               </p>
             </Card>
-            <Card>
-              <span className="text-xs text-[#737373]">Expected net movement</span>
+            <Card className="p-3.5 sm:p-4">
+              <span className="text-[11px] text-[#737373]">Duplicates</span>
               <p className="mt-1 text-xl font-semibold tabular-nums">
-                {formatPaiseToInr(expectedNetMovement, { showSign: true })}
+                {potentialDuplicates.length}
+              </p>
+            </Card>
+            <Card className="p-3.5 sm:p-4">
+              <span className="text-[11px] text-[#737373]">Need review</span>
+              <p className="mt-1 text-xl font-semibold tabular-nums">
+                {needingReview.length}
+              </p>
+            </Card>
+            <Card className="p-3.5 sm:p-4">
+              <span className="text-[11px] text-[#737373]">Skipped</span>
+              <p className="mt-1 text-xl font-semibold tabular-nums">
+                {skippedRows.length}
               </p>
             </Card>
           </div>
 
-          {/* Date Range Filter */}
           <Card className="grid gap-3 sm:grid-cols-2">
             <div>
               <FieldLabel>Filter from date (IST)</FieldLabel>
@@ -473,7 +522,6 @@ export default function ImportPage() {
             </div>
           </Card>
 
-          {/* Editable Row Review */}
           <div className="space-y-3">
             {visibleRows.map((row) => {
               const updateRow = (patch: Partial<PreviewRowState>) =>
@@ -486,22 +534,21 @@ export default function ImportPage() {
                 );
 
               return (
-                <Card
-                  key={row.client_row_id}
-                  className={row.skip ? "opacity-60" : ""}
-                >
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div className="space-y-1">
+                <Card key={row.client_row_id} className={row.skip ? "opacity-60" : ""}>
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <input
                           type="checkbox"
                           checked={!row.skip}
                           disabled={row.status !== "completed"}
                           onChange={(e) => updateRow({ skip: !e.target.checked })}
-                          className="h-4 w-4 accent-[#202123]"
+                          className="h-5 w-5 accent-[#202123]"
                           aria-label={`Include ${row.merchant}`}
                         />
-                        <span className="text-sm font-semibold">{row.merchant}</span>
+                        <span className="truncate text-sm font-semibold">
+                          {row.merchant}
+                        </span>
                         <StatusPill
                           tone={
                             row.status !== "completed"
@@ -540,7 +587,7 @@ export default function ImportPage() {
                     </div>
 
                     <span
-                      className={`text-base font-semibold tabular-nums ${
+                      className={`shrink-0 text-base font-semibold tabular-nums ${
                         row.direction === "credit" ? "text-[#3E7E26]" : "text-[#171717]"
                       }`}
                     >
@@ -551,7 +598,7 @@ export default function ImportPage() {
 
                   {row.duplicate.status === "possible_manual_match" &&
                     row.duplicate.matched_transaction_id && (
-                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#F7F7F7] px-3.5 py-2 text-xs">
+                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#F7F7F7] px-3.5 py-2.5 text-xs">
                         <span>Matches an existing manual record</span>
                         <Button
                           type="button"
@@ -569,7 +616,7 @@ export default function ImportPage() {
                           <Link2 className="h-3.5 w-3.5" />
                           <span>
                             {row.link_transaction_id
-                              ? "Linked to manual record"
+                              ? "Linked"
                               : "Link without double counting"}
                           </span>
                         </Button>
@@ -577,7 +624,7 @@ export default function ImportPage() {
                     )}
 
                   {!row.skip && !row.link_transaction_id && row.status === "completed" && (
-                    <div className="mt-3 grid gap-2.5 border-t border-[#EDEDED] pt-3 sm:grid-cols-4">
+                    <div className="mt-3 grid gap-2.5 border-t border-[#EDEDED] pt-3 sm:grid-cols-2 lg:grid-cols-4">
                       <div>
                         <FieldLabel>Type</FieldLabel>
                         <Select
@@ -652,16 +699,18 @@ export default function ImportPage() {
                         />
                       </div>
 
-                      <label className="sm:col-span-4 flex items-center gap-2 text-xs text-[#737373]">
+                      <label className="sm:col-span-2 lg:col-span-4 flex min-h-[36px] items-center gap-2 text-xs text-[#737373]">
                         <input
                           type="checkbox"
                           checked={row.learn_merchant_rule}
                           onChange={(e) =>
                             updateRow({ learn_merchant_rule: e.target.checked })
                           }
-                          className="accent-[#202123]"
+                          className="h-4 w-4 accent-[#202123]"
                         />
-                        <span>Remember this category for future &quot;{row.merchant}&quot; imports</span>
+                        <span>
+                          Remember category for future &quot;{row.merchant}&quot; imports
+                        </span>
                       </label>
                     </div>
                   )}
@@ -670,18 +719,78 @@ export default function ImportPage() {
             })}
           </div>
 
-          <div className="flex justify-end">
-            <Button onClick={handleCommit} disabled={committing} size="lg">
+          <div className="sticky bottom-[calc(5.25rem+env(safe-area-inset-bottom))] z-20 rounded-full bg-[#EDEDED]/90 py-1 backdrop-blur-xs lg:static lg:bg-transparent lg:p-0 lg:flex lg:justify-end">
+            <Button
+              onClick={() => setConfirmSheetOpen(true)}
+              size="lg"
+              className="w-full lg:w-auto shadow-md lg:shadow-none"
+            >
               <CheckCircle2 className="h-4 w-4" />
               <span>
-                {committing
-                  ? "Saving to ledger..."
-                  : `Confirm import (${activeNewRows.length} new)`}
+                Review &amp; confirm ({activeNewRows.length + linkedRows.length})
               </span>
             </Button>
           </div>
         </>
       )}
+
+      {/* Step 4: Confirm Import Bottom Sheet */}
+      <BottomSheet
+        open={confirmSheetOpen}
+        onClose={() => setConfirmSheetOpen(false)}
+        title="Confirm statement import"
+        subtitle="Verify expected wallet impact before committing to Google Sheets."
+        footer={
+          <div className="flex gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => setConfirmSheetOpen(false)}
+              disabled={committing}
+              className="flex-1"
+            >
+              Back
+            </Button>
+            <Button
+              type="button"
+              onClick={handleCommit}
+              disabled={committing}
+              className="flex-1"
+            >
+              {committing ? "Importing..." : "Commit import"}
+            </Button>
+          </div>
+        }
+      >
+        <div className="space-y-3 text-sm">
+          <div className="flex justify-between">
+            <span className="text-[#737373]">New transactions</span>
+            <span className="font-semibold tabular-nums">{activeNewRows.length}</span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-[#737373]">Linked to manual entries</span>
+            <span className="font-semibold tabular-nums">{linkedRows.length}</span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-[#737373]">Total inflow</span>
+            <span className="font-semibold text-[#3E7E26] tabular-nums">
+              +{formatPaiseToInr(totalReceived)}
+            </span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-[#737373]">Total outflow</span>
+            <span className="font-semibold tabular-nums">
+              -{formatPaiseToInr(totalPaid)}
+            </span>
+          </div>
+          <div className="flex justify-between border-t border-[#EDEDED] pt-3">
+            <span className="font-medium text-[#171717]">Expected wallet impact</span>
+            <span className="text-base font-semibold tabular-nums">
+              {formatPaiseToInr(expectedNetMovement, { showSign: true })}
+            </span>
+          </div>
+        </div>
+      </BottomSheet>
     </div>
   );
 }

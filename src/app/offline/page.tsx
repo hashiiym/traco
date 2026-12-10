@@ -1,10 +1,14 @@
 import Link from "next/link";
 import { WifiOff } from "lucide-react";
+import { BrandLogo } from "@/components/brand/brand-logo";
 
 export default function OfflinePage() {
   return (
     <div className="flex min-h-screen items-center justify-center bg-[#EDEDED] px-4">
       <div className="max-w-md rounded-[28px] border border-[#DDDDDD] bg-white p-8 text-center">
+        <div className="mb-5 flex justify-center">
+          <BrandLogo variant="light" size="md" priority />
+        </div>
         <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-[#EDEDED] text-[#171717]">
           <WifiOff className="h-6 w-6" />
         </div>

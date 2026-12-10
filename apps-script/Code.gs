@@ -28,7 +28,7 @@ function doPost(e) {
       return jsonResponse({ ok: false, status: "rejected", message: "Gateway properties not configured" });
     }
 
-    // 1. Verify timestamp freshness
+    // 1. Verify timestamp freshness (replay window)
     var nowSec = Math.floor(Date.now() / 1000);
     var reqSec = parseInt(timestamp, 10);
     if (isNaN(reqSec) || Math.abs(nowSec - reqSec) > MAX_SKEW_SECONDS) {
@@ -53,6 +53,17 @@ function doPost(e) {
     cache.put(nonceKey, "1", MAX_SKEW_SECONDS + 60);
 
     var mutation = JSON.parse(rawPayload);
+
+    // Handle read-only connectivity ping without writing any rows
+    if (mutation.action === "ping") {
+      var pingSs = SpreadsheetApp.openById(sheetId);
+      var usersSheet = pingSs.getSheetByName("Users");
+      if (!usersSheet) {
+        return jsonResponse({ ok: false, status: "rejected", message: "Schema not initialized" });
+      }
+      return jsonResponse({ ok: true, status: "pong" });
+    }
+
     var opId = String(mutation.operation_id || "");
     if (!opId) {
       return jsonResponse({ ok: false, status: "rejected", message: "Missing operation_id" });
@@ -71,25 +82,29 @@ function doPost(e) {
       });
     }
 
-    // 6. Apply row updates using RAW value semantics
+    // 6. Validate headers for every targeted sheet before mutating
     var updates = mutation.updates || [];
-    for (var u = 0; u < updates.length; u++) {
-      applySheetUpdate(ss, updates[u]);
-    }
-
-    // 7. Apply row appends using RAW value semantics
     var appends = mutation.appends || [];
-    for (var a = 0; a < appends.length; a++) {
-      applySheetAppend(ss, appends[a]);
+    if (mutation.headers) {
+      validateTargetedHeaders(ss, mutation.headers, updates, appends);
     }
 
-    // 8. Append AuditLog entry
-    if (mutation.audit && auditSheet) {
-      var nextRow = auditSheet.getLastRow() + 1;
-      auditSheet.getRange(nextRow, 1, 1, mutation.audit.length).setValues([mutation.audit]);
+    // 7. Commit updates and appends using atomic Sheets API batchUpdate when enabled,
+    //    or locked SpreadsheetApp RAW writes as fallback.
+    if (typeof Sheets !== "undefined" && Sheets.Spreadsheets && Sheets.Spreadsheets.Values) {
+      commitAtomicBatchUpdate(sheetId, ss, updates, appends, mutation.audit);
+    } else {
+      for (var u = 0; u < updates.length; u++) {
+        applySheetUpdate(ss, updates[u]);
+      }
+      for (var a = 0; a < appends.length; a++) {
+        applySheetAppend(ss, appends[a]);
+      }
+      if (mutation.audit && auditSheet) {
+        appendRawRow(auditSheet, mutation.audit);
+      }
+      SpreadsheetApp.flush();
     }
-
-    SpreadsheetApp.flush();
 
     return jsonResponse({
       ok: true,
@@ -109,6 +124,128 @@ function doPost(e) {
   }
 }
 
+function validateTargetedHeaders(ss, expectedHeadersMap, updates, appends) {
+  var checked = {};
+  var i, sheetName;
+
+  for (i = 0; i < updates.length; i++) {
+    sheetName = updates[i].sheet;
+    if (!checked[sheetName]) {
+      assertSingleSheetHeader(ss, sheetName, expectedHeadersMap[sheetName]);
+      checked[sheetName] = true;
+    }
+  }
+  for (i = 0; i < appends.length; i++) {
+    sheetName = appends[i].sheet;
+    if (!checked[sheetName]) {
+      assertSingleSheetHeader(ss, sheetName, expectedHeadersMap[sheetName]);
+      checked[sheetName] = true;
+    }
+  }
+}
+
+function assertSingleSheetHeader(ss, sheetName, expectedHeaders) {
+  if (!expectedHeaders) return;
+  var sheet = ss.getSheetByName(sheetName);
+  if (!sheet) {
+    throw new Error("Missing sheet: " + sheetName);
+  }
+  var lastCol = sheet.getLastColumn();
+  if (lastCol < expectedHeaders.length) {
+    throw new Error("Incomplete header on sheet: " + sheetName);
+  }
+  var actual = sheet.getRange(1, 1, 1, expectedHeaders.length).getValues()[0];
+  for (var c = 0; c < expectedHeaders.length; c++) {
+    if (String(actual[c] || "").trim() !== String(expectedHeaders[c])) {
+      throw new Error("Header mismatch on sheet " + sheetName + " column " + (c + 1));
+    }
+  }
+}
+
+function commitAtomicBatchUpdate(sheetId, ss, updates, appends, auditRow) {
+  var valueRanges = [];
+
+  for (var u = 0; u < updates.length; u++) {
+    var upd = updates[u];
+    var sheet = ss.getSheetByName(upd.sheet);
+    if (!sheet) throw new Error("Missing sheet: " + upd.sheet);
+    var data = sheet.getDataRange().getValues();
+    if (data.length < 2) continue;
+
+    var headers = data[0];
+    var idColIdx = headers.indexOf(upd.idColumn);
+    if (idColIdx === -1) throw new Error("Column not found: " + upd.idColumn);
+
+    var found = false;
+    for (var r = 1; r < data.length; r++) {
+      if (String(data[r][idColIdx]) === String(upd.idValue)) {
+        found = true;
+        var keys = Object.keys(upd.updates);
+        for (var k = 0; k < keys.length; k++) {
+          var colName = keys[k];
+          var colIdx = headers.indexOf(colName);
+          if (colIdx === -1) throw new Error("Update column not found: " + colName);
+          var a1Col = columnToLetter(colIdx + 1);
+          valueRanges.push({
+            range: upd.sheet + "!" + a1Col + (r + 1),
+            values: [[upd.updates[colName]]]
+          });
+        }
+        break;
+      }
+    }
+    if (!found) {
+      throw new Error("Record not found for update: " + upd.idValue);
+    }
+  }
+
+  for (var a = 0; a < appends.length; a++) {
+    var app = appends[a];
+    var appSheet = ss.getSheetByName(app.sheet);
+    if (!appSheet) throw new Error("Missing sheet: " + app.sheet);
+    var rows = app.rows || [];
+    if (rows.length === 0) continue;
+    var startRow = appSheet.getLastRow() + 1;
+    var endCol = columnToLetter(rows[0].length);
+    valueRanges.push({
+      range: app.sheet + "!A" + startRow + ":" + endCol + (startRow + rows.length - 1),
+      values: rows
+    });
+  }
+
+  if (auditRow) {
+    var auditSheet = ss.getSheetByName("AuditLogs");
+    if (auditSheet) {
+      var auditRowNum = auditSheet.getLastRow() + 1;
+      var auditEndCol = columnToLetter(auditRow.length);
+      valueRanges.push({
+        range: "AuditLogs!A" + auditRowNum + ":" + auditEndCol + auditRowNum,
+        values: [auditRow]
+      });
+    }
+  }
+
+  if (valueRanges.length > 0) {
+    Sheets.Spreadsheets.Values.batchUpdate(
+      {
+        valueInputOption: "RAW",
+        data: valueRanges
+      },
+      sheetId
+    );
+  }
+}
+
+function columnToLetter(colNum) {
+  var temp, letter = "";
+  while (colNum > 0) {
+    temp = (colNum - 1) % 26;
+    letter = String.fromCharCode(temp + 65) + letter;
+    colNum = (colNum - temp - 1) / 26;
+  }
+  return letter;
+}
+
 function hasOperationId(auditSheet, opId) {
   var lastRow = auditSheet.getLastRow();
   if (lastRow < 2) return false;
@@ -120,6 +257,13 @@ function hasOperationId(auditSheet, opId) {
     }
   }
   return false;
+}
+
+function appendRawRow(sheet, row) {
+  var nextRow = sheet.getLastRow() + 1;
+  var range = sheet.getRange(nextRow, 1, 1, row.length);
+  range.setNumberFormat("@");
+  range.setValues([row]);
 }
 
 function applySheetAppend(ss, appendOp) {
