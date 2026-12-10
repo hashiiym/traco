@@ -26,7 +26,17 @@ export interface GatewayResponse {
   ok: boolean;
   status: "committed" | "duplicate_operation" | "pong" | "rejected";
   operation_id?: string;
+  schema_version?: string;
+  sheets_verified?: number;
+  sheets_service_enabled?: boolean;
   message?: string;
+}
+
+class DeterministicGatewayError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "DeterministicGatewayError";
+  }
 }
 
 export function signGatewayPayload(
@@ -38,6 +48,23 @@ export function signGatewayPayload(
   return createHmac("sha256", secret)
     .update(`${timestampSec}.${nonce}.${bodyJson}`)
     .digest("hex");
+}
+
+function describeNonJsonGatewayResponse(status: number, rawText: string): string {
+  const trimmed = rawText.trim();
+  const isHtml = trimmed.startsWith("<") || trimmed.toLowerCase().includes("<!doctype");
+  if (!isHtml) {
+    return `Apps Script write gateway returned invalid non-JSON response (HTTP ${status})`;
+  }
+
+  const titleMatch = trimmed.match(/<title>(.*?)<\/title>/i);
+  const title = titleMatch?.[1]?.trim();
+
+  if (status === 401 || status === 403 || status === 404) {
+    return `Apps Script gateway URL returned HTTP ${status} HTML${title ? ` (${title})` : ""}. Verify APPS_SCRIPT_URL is a live Web App /exec URL deployed with "Execute as: Me" and "Who has access: Anyone".`;
+  }
+
+  return `Apps Script gateway returned HTML${title ? ` (${title})` : ""} instead of JSON (HTTP ${status}). Verify the Web App deployment and permissions.`;
 }
 
 async function postSignedToGateway(
@@ -82,15 +109,32 @@ async function postSignedToGateway(
         }
       }
 
-      const json = (await response.json()) as GatewayResponse;
+      const rawText = await response.text();
+      let json: GatewayResponse;
+      try {
+        json = JSON.parse(rawText) as GatewayResponse;
+      } catch {
+        const msg = describeNonJsonGatewayResponse(response.status, rawText);
+        if (response.status === 401 || response.status === 403 || response.status === 404) {
+          throw new DeterministicGatewayError(msg);
+        }
+        throw new Error(msg);
+      }
+
       if (!response.ok || !json.ok) {
-        throw new Error(
-          json.message || `Write gateway rejected operation (HTTP ${response.status})`
-        );
+        const msg =
+          json.message || `Write gateway rejected operation (HTTP ${response.status})`;
+        if (json.status === "rejected" || response.status === 401 || response.status === 403) {
+          throw new DeterministicGatewayError(msg);
+        }
+        throw new Error(msg);
       }
 
       return json;
     } catch (err) {
+      if (err instanceof DeterministicGatewayError) {
+        throw err;
+      }
       lastError = err;
       if (attempt < maxAttempts) {
         const delay =
@@ -139,6 +183,9 @@ export async function commitViaAppsScriptGateway(
 export async function verifyAppsScriptGatewayConnectivity(): Promise<{
   ok: boolean;
   status: string;
+  schema_version?: string;
+  sheets_verified?: number;
+  sheets_service_enabled?: boolean;
 }> {
   const res = await postSignedToGateway(
     {
@@ -147,5 +194,14 @@ export async function verifyAppsScriptGatewayConnectivity(): Promise<{
     },
     2
   );
-  return { ok: res.ok, status: res.status };
+  if (!res.ok || res.status !== "pong") {
+    throw new Error(res.message || `Unexpected Apps Script ping status: ${res.status}`);
+  }
+  return {
+    ok: true,
+    status: res.status,
+    schema_version: res.schema_version,
+    sheets_verified: res.sheets_verified,
+    sheets_service_enabled: res.sheets_service_enabled,
+  };
 }

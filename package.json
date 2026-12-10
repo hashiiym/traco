@@ -13,7 +13,8 @@
     "test:watch": "vitest",
     "test:e2e": "playwright test",
     "db:setup": "tsx scripts/setup-database.ts",
-    "db:validate": "tsx scripts/validate-schema.ts"
+    "db:validate": "tsx scripts/validate-schema.ts",
+    "gateway:verify": "tsx scripts/verify-gateway.ts"
   },
   "dependencies": {
     "@clerk/nextjs": "^7.12.4",

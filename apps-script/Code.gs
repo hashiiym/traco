@@ -1,20 +1,81 @@
 /**
  * TRACO Google Apps Script Write Gateway
- * Deploy as Web App (Execute as: Me, Who has access: Anyone).
- * Script Properties required:
- *   - TRACO_SHEET_ID: Spreadsheet ID for TRACO_DATABASE
- *   - TRACO_SIGNING_SECRET: Shared HMAC-SHA256 secret matching APPS_SCRIPT_SIGNING_SECRET
+ *
+ * Deployment requirements:
+ *   1. Services (+): Add "Google Sheets API" (identifier: "Sheets", version: "v4").
+ *   2. Project Settings -> Script Properties:
+ *      - TRACO_SHEET_ID: Spreadsheet ID for TRACO_DATABASE
+ *      - TRACO_SIGNING_SECRET: Shared HMAC-SHA256 secret matching APPS_SCRIPT_SIGNING_SECRET
+ *   3. Deploy -> New deployment -> Web app:
+ *      - Execute as: Me
+ *      - Who has access: Anyone
  */
 
 var MAX_SKEW_SECONDS = 300; // 5 minutes replay protection window
+var GATEWAY_SCHEMA_VERSION = "1.0.0";
+var REQUIRED_SHEETS = [
+  "Users",
+  "Wallets",
+  "Transactions",
+  "LedgerEntries",
+  "Contacts",
+  "Debts",
+  "Settlements",
+  "Categories",
+  "Budgets",
+  "ImportBatches",
+  "MerchantRules",
+  "Reconciliations",
+  "AuditLogs",
+  "Settings"
+];
+
+/**
+ * Optional helper you can run once inside the Apps Script editor
+ * to grant Spreadsheet permissions and confirm Script Properties are set.
+ */
+function authorizeGatewayInEditor() {
+  var props = PropertiesService.getScriptProperties();
+  var secret = String(props.getProperty("TRACO_SIGNING_SECRET") || "").trim();
+  var sheetId = String(props.getProperty("TRACO_SHEET_ID") || "").trim();
+  if (!secret || !sheetId) {
+    throw new Error("Set TRACO_SHEET_ID and TRACO_SIGNING_SECRET in Script Properties first.");
+  }
+  var ss = SpreadsheetApp.openById(sheetId);
+  var sheetNames = ss.getSheets().map(function (s) { return s.getName(); });
+  Logger.log("Connected to spreadsheet: " + ss.getName() + " (" + sheetNames.length + " sheets)");
+}
+
+/**
+ * Safe non-mutating reachability probe for GET requests.
+ * Exposes no secrets, spreadsheet IDs, or financial data.
+ */
+function doGet() {
+  return jsonResponse({
+    ok: true,
+    service: "traco-write-gateway",
+    status: "online",
+    note: "Send HMAC-signed POST requests for ping and atomic mutations."
+  });
+}
 
 function doPost(e) {
   var lock = LockService.getScriptLock();
   try {
-    var envelope = JSON.parse(e.postData.contents);
-    var timestamp = String(envelope.timestamp || "");
-    var nonce = String(envelope.nonce || "");
-    var signature = String(envelope.signature || "");
+    if (!e || !e.postData || !e.postData.contents) {
+      return jsonResponse({ ok: false, status: "rejected", message: "Missing POST body" });
+    }
+
+    var envelope;
+    try {
+      envelope = JSON.parse(e.postData.contents);
+    } catch (_parseErr) {
+      return jsonResponse({ ok: false, status: "rejected", message: "Invalid JSON envelope" });
+    }
+
+    var timestamp = String(envelope.timestamp || "").trim();
+    var nonce = String(envelope.nonce || "").trim();
+    var signature = String(envelope.signature || "").trim();
     var rawPayload = String(envelope.payload || "");
 
     if (!timestamp || !nonce || !signature || !rawPayload) {
@@ -22,8 +83,8 @@ function doPost(e) {
     }
 
     var props = PropertiesService.getScriptProperties();
-    var secret = props.getProperty("TRACO_SIGNING_SECRET");
-    var sheetId = props.getProperty("TRACO_SHEET_ID");
+    var secret = String(props.getProperty("TRACO_SIGNING_SECRET") || "").trim();
+    var sheetId = String(props.getProperty("TRACO_SHEET_ID") || "").trim();
     if (!secret || !sheetId) {
       return jsonResponse({ ok: false, status: "rejected", message: "Gateway properties not configured" });
     }
@@ -37,7 +98,7 @@ function doPost(e) {
 
     // 2. Verify HMAC-SHA256 signature
     var expectedSig = computeHmacHex(secret, timestamp + "." + nonce + "." + rawPayload);
-    if (!constantTimeEqual(expectedSig, signature)) {
+    if (!constantTimeEqual(expectedSig, signature.toLowerCase())) {
       return jsonResponse({ ok: false, status: "rejected", message: "Invalid request signature" });
     }
 
@@ -54,17 +115,12 @@ function doPost(e) {
 
     var mutation = JSON.parse(rawPayload);
 
-    // Handle read-only connectivity ping without writing any rows
+    // Handle read-only, non-mutating connectivity ping
     if (mutation.action === "ping") {
-      var pingSs = SpreadsheetApp.openById(sheetId);
-      var usersSheet = pingSs.getSheetByName("Users");
-      if (!usersSheet) {
-        return jsonResponse({ ok: false, status: "rejected", message: "Schema not initialized" });
-      }
-      return jsonResponse({ ok: true, status: "pong" });
+      return handlePingCheck(sheetId);
     }
 
-    var opId = String(mutation.operation_id || "");
+    var opId = String(mutation.operation_id || "").trim();
     if (!opId) {
       return jsonResponse({ ok: false, status: "rejected", message: "Missing operation_id" });
     }
@@ -73,7 +129,10 @@ function doPost(e) {
 
     // 5. Idempotency check against AuditLogs
     var auditSheet = ss.getSheetByName("AuditLogs");
-    if (auditSheet && hasOperationId(auditSheet, opId)) {
+    if (!auditSheet) {
+      return jsonResponse({ ok: false, status: "rejected", message: "Missing sheet: AuditLogs" });
+    }
+    if (hasOperationId(auditSheet, opId)) {
       return jsonResponse({
         ok: true,
         status: "duplicate_operation",
@@ -89,8 +148,8 @@ function doPost(e) {
       validateTargetedHeaders(ss, mutation.headers, updates, appends);
     }
 
-    // 7. Commit updates and appends using atomic Sheets API batchUpdate when enabled,
-    //    or locked SpreadsheetApp RAW writes as fallback.
+    // 7. Commit updates, appends, and audit log atomically via Sheets API v4 batchUpdate,
+    //    or under LockService with SpreadsheetApp raw text formatting as fallback.
     if (typeof Sheets !== "undefined" && Sheets.Spreadsheets && Sheets.Spreadsheets.Values) {
       commitAtomicBatchUpdate(sheetId, ss, updates, appends, mutation.audit);
     } else {
@@ -100,7 +159,7 @@ function doPost(e) {
       for (var a = 0; a < appends.length; a++) {
         applySheetAppend(ss, appends[a]);
       }
-      if (mutation.audit && auditSheet) {
+      if (mutation.audit) {
         appendRawRow(auditSheet, mutation.audit);
       }
       SpreadsheetApp.flush();
@@ -122,6 +181,37 @@ function doPost(e) {
       lock.releaseLock();
     } catch (_e) {}
   }
+}
+
+function handlePingCheck(sheetId) {
+  var pingSs = SpreadsheetApp.openById(sheetId);
+  var missing = [];
+  var verified = 0;
+  for (var i = 0; i < REQUIRED_SHEETS.length; i++) {
+    if (pingSs.getSheetByName(REQUIRED_SHEETS[i])) {
+      verified++;
+    } else {
+      missing.push(REQUIRED_SHEETS[i]);
+    }
+  }
+  if (missing.length > 0) {
+    return jsonResponse({
+      ok: false,
+      status: "rejected",
+      message: "Schema not initialized. Missing sheets: " + missing.join(", ")
+    });
+  }
+  var sheetsServiceEnabled =
+    typeof Sheets !== "undefined" &&
+    Boolean(Sheets && Sheets.Spreadsheets && Sheets.Spreadsheets.Values);
+
+  return jsonResponse({
+    ok: true,
+    status: "pong",
+    schema_version: GATEWAY_SCHEMA_VERSION,
+    sheets_verified: verified,
+    sheets_service_enabled: sheetsServiceEnabled
+  });
 }
 
 function validateTargetedHeaders(ss, expectedHeadersMap, updates, appends) {
@@ -162,15 +252,25 @@ function assertSingleSheetHeader(ss, sheetName, expectedHeaders) {
   }
 }
 
+function ensureSheetCapacity(sheet, requiredLastRow) {
+  var maxRows = sheet.getMaxRows();
+  if (requiredLastRow > maxRows) {
+    sheet.insertRowsAfter(maxRows, requiredLastRow - maxRows + 25);
+  }
+}
+
 function commitAtomicBatchUpdate(sheetId, ss, updates, appends, auditRow) {
   var valueRanges = [];
+  var nextRowBySheet = {};
 
   for (var u = 0; u < updates.length; u++) {
     var upd = updates[u];
     var sheet = ss.getSheetByName(upd.sheet);
     if (!sheet) throw new Error("Missing sheet: " + upd.sheet);
     var data = sheet.getDataRange().getValues();
-    if (data.length < 2) continue;
+    if (data.length < 2) {
+      throw new Error("Record not found for update: " + upd.idValue);
+    }
 
     var headers = data[0];
     var idColIdx = headers.indexOf(upd.idColumn);
@@ -205,10 +305,15 @@ function commitAtomicBatchUpdate(sheetId, ss, updates, appends, auditRow) {
     if (!appSheet) throw new Error("Missing sheet: " + app.sheet);
     var rows = app.rows || [];
     if (rows.length === 0) continue;
-    var startRow = appSheet.getLastRow() + 1;
+
+    var startRow = nextRowBySheet[app.sheet] || (appSheet.getLastRow() + 1);
+    var endRow = startRow + rows.length - 1;
+    ensureSheetCapacity(appSheet, endRow);
+    nextRowBySheet[app.sheet] = endRow + 1;
+
     var endCol = columnToLetter(rows[0].length);
     valueRanges.push({
-      range: app.sheet + "!A" + startRow + ":" + endCol + (startRow + rows.length - 1),
+      range: app.sheet + "!A" + startRow + ":" + endCol + endRow,
       values: rows
     });
   }
@@ -216,7 +321,8 @@ function commitAtomicBatchUpdate(sheetId, ss, updates, appends, auditRow) {
   if (auditRow) {
     var auditSheet = ss.getSheetByName("AuditLogs");
     if (auditSheet) {
-      var auditRowNum = auditSheet.getLastRow() + 1;
+      var auditRowNum = nextRowBySheet["AuditLogs"] || (auditSheet.getLastRow() + 1);
+      ensureSheetCapacity(auditSheet, auditRowNum);
       var auditEndCol = columnToLetter(auditRow.length);
       valueRanges.push({
         range: "AuditLogs!A" + auditRowNum + ":" + auditEndCol + auditRowNum,
@@ -288,7 +394,9 @@ function applySheetUpdate(ss, updateOp) {
     throw new Error("Missing sheet: " + updateOp.sheet);
   }
   var data = sheet.getDataRange().getValues();
-  if (data.length < 2) return;
+  if (data.length < 2) {
+    throw new Error("Record not found for update: " + updateOp.idValue);
+  }
 
   var headers = data[0];
   var idColIdx = headers.indexOf(updateOp.idColumn);
