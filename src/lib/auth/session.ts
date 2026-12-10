@@ -1,4 +1,5 @@
 import { resolveAuthenticatedIdentity, type ResolvedAuthIdentity } from "./auth";
+import { getSafeEnvDiagnostics, type SafeEnvDiagnostics } from "@/lib/config/env";
 import { getRepository } from "@/lib/repositories";
 import {
   IdentityConflictError,
@@ -22,6 +23,10 @@ export {
   UnauthorizedError,
   UserInitializationError,
 };
+
+export function getSafeDatabaseEnvDiagnostics(): SafeEnvDiagnostics {
+  return getSafeEnvDiagnostics();
+}
 
 function classifyPersistenceError(err: unknown): Error {
   if (

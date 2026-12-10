@@ -5,11 +5,20 @@ if (typeof window !== "undefined") {
   throw new Error("Server environment configuration must never be imported in client bundles.");
 }
 
-const normalizePrivateKey = (raw: string | undefined): string | undefined => {
+/**
+ * Normalizes PEM private keys from either:
+ * - single-line escaped `\n` or `\\n` strings (`.env` / Vercel single-line input)
+ * - multiline PEM values with LF or CRLF line endings
+ */
+export function normalizePrivateKey(raw: string | undefined): string | undefined {
   const real = getRealEnvValue(raw);
   if (!real) return undefined;
-  return real.replace(/\\n/g, "\n");
-};
+  return real
+    .replace(/\\+r\\+n/g, "\n")
+    .replace(/\r\n/g, "\n")
+    .replace(/\\+n/g, "\n")
+    .trim();
+}
 
 export const AuthEnvSchema = z.object({
   NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: z
@@ -61,6 +70,16 @@ export const ProductionEnvSchema = AuthEnvSchema.merge(SheetsReadEnvSchema).merg
 export type ProductionEnv = z.infer<typeof ProductionEnvSchema>;
 export type SheetsReadEnv = z.infer<typeof SheetsReadEnvSchema>;
 export type AppsScriptEnv = z.infer<typeof AppsScriptEnvSchema>;
+
+const DATABASE_ENV_KEYS = [
+  "GOOGLE_SHEET_ID",
+  "GOOGLE_SERVICE_ACCOUNT_EMAIL",
+  "GOOGLE_PRIVATE_KEY",
+  "APPS_SCRIPT_URL",
+  "APPS_SCRIPT_SIGNING_SECRET",
+] as const;
+
+type EnvKey = keyof ProductionEnv;
 
 function readRawEnvObject(env: NodeJS.ProcessEnv = process.env) {
   return {
@@ -115,13 +134,23 @@ export function getValidatedProductionEnv(
   return parsed.data;
 }
 
+export interface EnvKeyIssue {
+  status: "missing" | "invalid";
+  message: string;
+}
+
 export interface SafeEnvDiagnostics {
   auth_ready: boolean;
   allowed_email_configured: boolean;
   sheets_read_ready: boolean;
   apps_script_ready: boolean;
   full_production_ready: boolean;
+  missing_keys: string[];
+  invalid_keys: string[];
   invalid_or_missing_keys: string[];
+  database_missing_keys: string[];
+  database_invalid_keys: string[];
+  key_issues: Record<string, EnvKeyIssue>;
 }
 
 export function getSafeEnvDiagnostics(
@@ -133,9 +162,34 @@ export function getSafeEnvDiagnostics(
   const scriptRes = AppsScriptEnvSchema.safeParse(raw);
   const fullRes = ProductionEnvSchema.safeParse(raw);
 
-  const invalidKeys = fullRes.success
-    ? []
-    : Array.from(new Set(fullRes.error.issues.map((i) => String(i.path[0] ?? "unknown"))));
+  const missingKeys: string[] = [];
+  const invalidKeys: string[] = [];
+  const keyIssues: Record<string, EnvKeyIssue> = {};
+
+  if (!fullRes.success) {
+    for (const issue of fullRes.error.issues) {
+      const key = String(issue.path[0] ?? "unknown") as EnvKey;
+      if (keyIssues[key]) continue;
+      const rawValue = raw[key];
+      const status: "missing" | "invalid" = rawValue === undefined ? "missing" : "invalid";
+      if (status === "missing") {
+        missingKeys.push(key);
+      } else {
+        invalidKeys.push(key);
+      }
+      keyIssues[key] = {
+        status,
+        message:
+          status === "missing"
+            ? `${key} is missing or still set to a placeholder`
+            : issue.message,
+      };
+    }
+  }
+
+  const dbSet = new Set<string>(DATABASE_ENV_KEYS);
+  const databaseMissingKeys = missingKeys.filter((k) => dbSet.has(k));
+  const databaseInvalidKeys = invalidKeys.filter((k) => dbSet.has(k));
 
   return {
     auth_ready: authRes.success,
@@ -143,6 +197,27 @@ export function getSafeEnvDiagnostics(
     sheets_read_ready: sheetsRes.success,
     apps_script_ready: scriptRes.success,
     full_production_ready: fullRes.success,
-    invalid_or_missing_keys: invalidKeys,
+    missing_keys: missingKeys,
+    invalid_keys: invalidKeys,
+    invalid_or_missing_keys: [...missingKeys, ...invalidKeys],
+    database_missing_keys: databaseMissingKeys,
+    database_invalid_keys: databaseInvalidKeys,
+    key_issues: keyIssues,
   };
+}
+
+export function formatDatabaseConfigDiagnosticMessage(
+  diag: SafeEnvDiagnostics
+): string {
+  const parts: string[] = [];
+  if (diag.database_missing_keys.length > 0) {
+    parts.push(`Missing: ${diag.database_missing_keys.join(", ")}`);
+  }
+  if (diag.database_invalid_keys.length > 0) {
+    parts.push(`Invalid format: ${diag.database_invalid_keys.join(", ")}`);
+  }
+  if (parts.length === 0) {
+    return "Database configuration is ready.";
+  }
+  return `Google Sheets / Apps Script configuration incomplete. ${parts.join(". ")}.`;
 }

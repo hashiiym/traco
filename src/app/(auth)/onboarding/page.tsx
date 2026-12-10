@@ -7,6 +7,7 @@ import {
   DatabaseConnectivityError,
   ForbiddenAccountError,
   getAuthenticatedContext,
+  getSafeDatabaseEnvDiagnostics,
   MissingConfigurationError,
   UnauthorizedError,
   UserInitializationError,
@@ -34,10 +35,13 @@ export default async function OnboardingPage() {
       );
     }
     if (err instanceof MissingConfigurationError) {
+      const envDiag = getSafeDatabaseEnvDiagnostics();
       return (
         <AuthRecoveryCard
           mode="missing_config"
           clerkEnabled={diag.clerk_configured}
+          missingKeys={envDiag.missing_keys}
+          invalidKeys={envDiag.invalid_keys}
         />
       );
     }

@@ -224,10 +224,12 @@ export function AuthRecoveryCard({
   mode,
   clerkEnabled,
   missingKeys = [],
+  invalidKeys = [],
 }: {
   mode: RecoveryMode;
   clerkEnabled: boolean;
   missingKeys?: string[];
+  invalidKeys?: string[];
 }) {
   const router = useRouter();
   const copy = RECOVERY_COPY[mode];
@@ -263,8 +265,28 @@ export function AuthRecoveryCard({
               </p>
               {missingKeys.length > 0 && (
                 <p className="pt-1 text-xs text-[#962F2F]">
-                  Unconfigured environment keys:{" "}
+                  Missing environment keys:{" "}
                   <code>{missingKeys.join(", ")}</code>
+                </p>
+              )}
+              {invalidKeys.length > 0 && (
+                <p className="pt-1 text-xs text-[#962F2F]">
+                  Invalid format keys:{" "}
+                  <code>{invalidKeys.join(", ")}</code>
+                </p>
+              )}
+              {mode === "missing_config" && (
+                <p className="pt-1 text-xs text-[#737373]">
+                  Inspect live diagnostics at{" "}
+                  <a
+                    href="/api/health/db"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="underline hover:text-[#171717]"
+                  >
+                    /api/health/db
+                  </a>
+                  .
                 </p>
               )}
             </div>

@@ -1,6 +1,10 @@
 import { GoogleSheetsRepository } from "./sheets-repository";
 import { LocalJsonRepository } from "./local-repository";
-import { getSafeEnvDiagnostics } from "@/lib/config/env";
+import {
+  formatDatabaseConfigDiagnosticMessage,
+  getSafeEnvDiagnostics,
+} from "@/lib/config/env";
+import { MissingConfigurationError } from "@/lib/security/errors";
 import type { TracoRepository } from "./types";
 
 export function isGoogleSheetsConfigured(): boolean {
@@ -23,8 +27,9 @@ export function getRepository(): TracoRepository {
   }
 
   if (isProd && !isGoogleSheetsConfigured()) {
-    throw new Error(
-      "Google Sheets and Apps Script credentials must be configured in production."
+    const diag = getSafeEnvDiagnostics();
+    throw new MissingConfigurationError(
+      formatDatabaseConfigDiagnosticMessage(diag)
     );
   }
 

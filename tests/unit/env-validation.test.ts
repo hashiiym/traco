@@ -2,8 +2,10 @@ import fs from "fs";
 import path from "path";
 import { describe, expect, it } from "vitest";
 import {
+  formatDatabaseConfigDiagnosticMessage,
   getSafeEnvDiagnostics,
   getValidatedProductionEnv,
+  normalizePrivateKey,
 } from "@/lib/config/env";
 
 const VALID_TEST_ENV: NodeJS.ProcessEnv = {
@@ -51,6 +53,53 @@ describe("Zod server environment validation (Clerk + Sheets)", () => {
     expect(thrownMessage).toContain("ALLOWED_EMAIL");
     expect(thrownMessage).not.toContain(secretVal);
     expect(thrownMessage).not.toContain("hmac-signing-secret-at-least-16-chars");
+  });
+
+  it("distinguishes missing keys from invalid-format keys and supports both escaped and multiline PEM keys", () => {
+    const escapedPem =
+      '"-----BEGIN PRIVATE KEY-----\\\\nABC123\\\\n-----END PRIVATE KEY-----\\\\n"';
+    const multilinePem =
+      "-----BEGIN PRIVATE KEY-----\r\nABC123\r\n-----END PRIVATE KEY-----";
+
+    expect(normalizePrivateKey(escapedPem)).toBe(
+      "-----BEGIN PRIVATE KEY-----\nABC123\n-----END PRIVATE KEY-----"
+    );
+    expect(normalizePrivateKey(multilinePem)).toBe(
+      "-----BEGIN PRIVATE KEY-----\nABC123\n-----END PRIVATE KEY-----"
+    );
+
+    const mixedEnv: NodeJS.ProcessEnv = {
+      ...VALID_TEST_ENV,
+      GOOGLE_SHEET_ID: "short", // invalid format
+      APPS_SCRIPT_URL: undefined, // missing
+      APPS_SCRIPT_SIGNING_SECRET: "too-short", // invalid format
+    };
+
+    const diag = getSafeEnvDiagnostics(mixedEnv);
+    expect(diag.sheets_read_ready).toBe(false);
+    expect(diag.apps_script_ready).toBe(false);
+    expect(diag.missing_keys).toEqual(["APPS_SCRIPT_URL"]);
+    expect(diag.invalid_keys).toEqual([
+      "GOOGLE_SHEET_ID",
+      "APPS_SCRIPT_SIGNING_SECRET",
+    ]);
+    expect(diag.invalid_or_missing_keys).toEqual([
+      "APPS_SCRIPT_URL",
+      "GOOGLE_SHEET_ID",
+      "APPS_SCRIPT_SIGNING_SECRET",
+    ]);
+
+    const msg = formatDatabaseConfigDiagnosticMessage(diag);
+    expect(msg).toContain("Missing: APPS_SCRIPT_URL");
+    expect(msg).toContain("Invalid format: GOOGLE_SHEET_ID, APPS_SCRIPT_SIGNING_SECRET");
+    expect(msg).not.toContain("too-short");
+
+    const healthRouteSource = fs.readFileSync(
+      path.join(process.cwd(), "src", "app", "api", "health", "db", "route.ts"),
+      "utf8"
+    );
+    expect(healthRouteSource).toContain("resolveAuthenticatedIdentity");
+    expect(healthRouteSource).not.toContain("getAuthenticatedContext");
   });
 
   it("ensures no client code accesses server-only env vars or defines NEXT_PUBLIC secret vars", () => {
