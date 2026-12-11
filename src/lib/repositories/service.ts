@@ -10,6 +10,11 @@ import {
 } from "@/domain/finance/engine";
 import { buildDefaultCategoriesForUser } from "@/domain/finance/defaults";
 import { computeContactSummaries, computeDebtWithBalance } from "@/domain/debts/engine";
+import {
+  computeSavingsOverview,
+  isSavingsWallet,
+  type SavingsOverview,
+} from "@/domain/savings/engine";
 import { normalizeMerchantKey } from "@/lib/security/sanitize";
 import { getIstMonthKey, nowUtcIso } from "@/lib/utils/dates";
 import type {
@@ -18,16 +23,22 @@ import type {
   ContactRecord,
   DatabaseSnapshot,
   DebtRecord,
+  GoalAllocationRecord,
   ImportBatchRecord,
   LedgerEntryRecord,
   MerchantRuleRecord,
   PaymentMethod,
   ReconciliationRecord,
+  SavingsGoalRecord,
+  SavingsGoalStatus,
+  SavingsTargetRecord,
+  SettingRecord,
   SettlementRecord,
   TransactionRecord,
   TransactionType,
   UserRecord,
   WalletRecord,
+  WalletType,
 } from "@/types/domain";
 import type { RepositoryMutation, TracoRepository } from "./types";
 
@@ -428,6 +439,7 @@ export class TracoService {
     input: {
       operation_id: string;
       name?: string;
+      type?: WalletType;
       bank_name?: string;
       masked_identifier?: string;
       opening_balance_paise?: number;
@@ -443,6 +455,12 @@ export class TracoService {
 
     const updates: Record<string, string | number> = {};
     if (input.name !== undefined) updates.name = input.name;
+    if (input.type !== undefined && input.type !== wallet.type) {
+      if (wallet.type === "cash" || input.type === "cash") {
+        throw new DomainValidationError("Cash wallets cannot change wallet type");
+      }
+      updates.type = input.type;
+    }
     if (input.bank_name !== undefined) updates.bank_name = input.bank_name;
     if (input.masked_identifier !== undefined) updates.masked_identifier = input.masked_identifier;
     if (input.opening_balance_paise !== undefined) {
@@ -810,6 +828,9 @@ export class TracoService {
     }
 
     const origEntries = userEntries.filter((e) => e.transaction_id === tx.transaction_id);
+    const origGoalAllocations = snapshot.goalAllocations.filter(
+      (a) => a.user_id === userId && a.transaction_id === tx.transaction_id
+    );
     const now = nowUtcIso();
     const reversalId = randomUUID();
     const reversalTx = buildNewTransactionRecord({
@@ -834,6 +855,17 @@ export class TracoService {
       createdAt: now,
     });
     const reversalEntries = buildReversalLedgerEntries(origEntries, reversalId, now, randomUUID);
+    const reversalGoalAllocations: GoalAllocationRecord[] = origGoalAllocations.map(
+      (alloc) => ({
+        allocation_id: randomUUID(),
+        user_id: userId,
+        goal_id: alloc.goal_id,
+        wallet_id: alloc.wallet_id,
+        transaction_id: reversalId,
+        signed_amount_paise: -alloc.signed_amount_paise,
+        created_at: now,
+      })
+    );
 
     try {
       assertCashWalletNonNegative(userWallets, userTxs, userEntries, reversalTx, reversalEntries);
@@ -853,6 +885,9 @@ export class TracoService {
       appends: {
         transactions: [reversalTx],
         ledgerEntries: reversalEntries,
+        ...(reversalGoalAllocations.length > 0
+          ? { goalAllocations: reversalGoalAllocations }
+          : {}),
       },
     });
 
@@ -1584,5 +1619,518 @@ export class TracoService {
   async getContactSummaries(userId: string) {
     const snapshot = await this.repo.getSnapshot();
     return computeContactSummaries(snapshot, userId);
+  }
+
+  async getSavingsOverview(userId: string, monthKey: string): Promise<SavingsOverview> {
+    const snapshot = await this.repo.getSnapshot();
+    return computeSavingsOverview(snapshot, userId, monthKey);
+  }
+
+  async depositToSavings(
+    userId: string,
+    input: {
+      operation_id: string;
+      amount_paise: number;
+      source_wallet_id: string;
+      destination_wallet_id: string;
+      goal_id?: string;
+      payment_method: PaymentMethod;
+      note: string;
+      occurred_at: string;
+    }
+  ): Promise<{ transaction: TransactionRecord; allocation?: GoalAllocationRecord }> {
+    const snapshot = await this.repo.getSnapshot();
+    const activeWallets = snapshot.wallets.filter(
+      (w) => w.user_id === userId && w.status === "active"
+    );
+    const source = activeWallets.find((w) => w.wallet_id === input.source_wallet_id);
+    if (!source) throw new DomainNotFoundError("Source wallet not found");
+
+    const dest = activeWallets.find((w) => w.wallet_id === input.destination_wallet_id);
+    if (!dest) throw new DomainNotFoundError("Destination savings wallet not found");
+
+    if (source.wallet_id === dest.wallet_id) {
+      throw new DomainValidationError("Source and destination wallets must be different");
+    }
+    if (!isSavingsWallet(dest)) {
+      throw new DomainValidationError("Destination wallet must be a savings wallet");
+    }
+    if (isSavingsWallet(source)) {
+      throw new DomainValidationError(
+        "Use a regular wallet as the source for a new savings deposit"
+      );
+    }
+
+    const userTxs = snapshot.transactions.filter((t) => t.user_id === userId);
+    const userEntries = snapshot.ledgerEntries.filter((e) => e.user_id === userId);
+    const sourceBalance = computeWalletBalancePaise(source, userTxs, userEntries);
+    if (source.type === "cash" && sourceBalance < input.amount_paise) {
+      throw new DomainValidationError(
+        `Insufficient balance in "${source.name}" (available ₹${(sourceBalance / 100).toFixed(2)})`
+      );
+    }
+
+    let goal: SavingsGoalRecord | undefined;
+    if (input.goal_id) {
+      goal = snapshot.savingsGoals.find(
+        (g) =>
+          g.goal_id === input.goal_id &&
+          g.user_id === userId &&
+          g.status !== "archived"
+      );
+      if (!goal) throw new DomainNotFoundError("Savings goal not found");
+      if (goal.linked_wallet_id !== dest.wallet_id) {
+        throw new DomainValidationError(
+          "Selected goal is linked to a different savings wallet"
+        );
+      }
+    }
+
+    const now = nowUtcIso();
+    const txId = randomUUID();
+    const tx = buildNewTransactionRecord({
+      transactionId: txId,
+      userId,
+      operationId: input.operation_id,
+      type: "transfer",
+      amountPaise: input.amount_paise,
+      sourceWalletId: source.wallet_id,
+      destinationWalletId: dest.wallet_id,
+      paymentMethod: input.payment_method,
+      merchant: goal ? `Savings: ${goal.name}` : `Savings: ${dest.name}`,
+      note: input.note,
+      occurredAt: input.occurred_at,
+      source: "manual",
+      createdAt: now,
+    });
+
+    const entries = buildLedgerEntriesForTransaction({
+      transactionId: txId,
+      userId,
+      type: "transfer",
+      amountPaise: input.amount_paise,
+      sourceWalletId: source.wallet_id,
+      destinationWalletId: dest.wallet_id,
+      categoryId: "",
+      debtId: "",
+      createdAt: now,
+      makeId: randomUUID,
+    });
+
+    try {
+      assertCashWalletNonNegative(activeWallets, userTxs, userEntries, tx, entries);
+    } catch (err) {
+      throw new DomainValidationError(
+        err instanceof Error ? err.message : "Cash wallet cannot become negative"
+      );
+    }
+
+    const allocation: GoalAllocationRecord | undefined = goal
+      ? {
+          allocation_id: randomUUID(),
+          user_id: userId,
+          goal_id: goal.goal_id,
+          wallet_id: dest.wallet_id,
+          transaction_id: txId,
+          signed_amount_paise: input.amount_paise,
+          created_at: now,
+        }
+      : undefined;
+
+    await this.repo.commitMutation({
+      operation_id: input.operation_id,
+      user_id: userId,
+      action: "savings_deposit",
+      resource_type: "Transaction",
+      resource_id: txId,
+      appends: {
+        transactions: [tx],
+        ledgerEntries: entries,
+        ...(allocation ? { goalAllocations: [allocation] } : {}),
+      },
+    });
+
+    return { transaction: tx, ...(allocation ? { allocation } : {}) };
+  }
+
+  async withdrawFromSavings(
+    userId: string,
+    input: {
+      operation_id: string;
+      amount_paise: number;
+      source_wallet_id: string;
+      destination_wallet_id: string;
+      goal_id?: string;
+      payment_method: PaymentMethod;
+      note: string;
+      occurred_at: string;
+    }
+  ): Promise<{ transaction: TransactionRecord; allocation?: GoalAllocationRecord }> {
+    const snapshot = await this.repo.getSnapshot();
+    const activeWallets = snapshot.wallets.filter(
+      (w) => w.user_id === userId && w.status === "active"
+    );
+    const source = activeWallets.find((w) => w.wallet_id === input.source_wallet_id);
+    if (!source) throw new DomainNotFoundError("Source savings wallet not found");
+
+    const dest = activeWallets.find((w) => w.wallet_id === input.destination_wallet_id);
+    if (!dest) throw new DomainNotFoundError("Destination wallet not found");
+
+    if (source.wallet_id === dest.wallet_id) {
+      throw new DomainValidationError("Source and destination wallets must be different");
+    }
+    if (!isSavingsWallet(source)) {
+      throw new DomainValidationError("Source wallet must be a savings wallet");
+    }
+    if (isSavingsWallet(dest)) {
+      throw new DomainValidationError(
+        "Withdrawals must target a regular spending wallet (use Transfer for savings-to-savings)"
+      );
+    }
+
+    const userTxs = snapshot.transactions.filter((t) => t.user_id === userId);
+    const userEntries = snapshot.ledgerEntries.filter((e) => e.user_id === userId);
+    const savingsBalance = computeWalletBalancePaise(source, userTxs, userEntries);
+    if (savingsBalance < input.amount_paise) {
+      throw new DomainValidationError(
+        `Insufficient savings balance in "${source.name}" (available ₹${(savingsBalance / 100).toFixed(2)})`
+      );
+    }
+
+    let goal: SavingsGoalRecord | undefined;
+    if (input.goal_id) {
+      goal = snapshot.savingsGoals.find(
+        (g) =>
+          g.goal_id === input.goal_id &&
+          g.user_id === userId &&
+          g.status !== "archived"
+      );
+      if (!goal) throw new DomainNotFoundError("Savings goal not found");
+      if (goal.linked_wallet_id !== source.wallet_id) {
+        throw new DomainValidationError(
+          "Selected goal belongs to a different savings wallet"
+        );
+      }
+      const goalAllocated = snapshot.goalAllocations
+        .filter((a) => a.user_id === userId && a.goal_id === goal!.goal_id)
+        .reduce((s, a) => s + a.signed_amount_paise, 0);
+      if (goalAllocated < input.amount_paise) {
+        throw new DomainValidationError(
+          `Withdrawal exceeds funds allocated to "${goal.name}" (allocated ₹${(goalAllocated / 100).toFixed(2)})`
+        );
+      }
+    }
+
+    const now = nowUtcIso();
+    const txId = randomUUID();
+    const tx = buildNewTransactionRecord({
+      transactionId: txId,
+      userId,
+      operationId: input.operation_id,
+      type: "transfer",
+      amountPaise: input.amount_paise,
+      sourceWalletId: source.wallet_id,
+      destinationWalletId: dest.wallet_id,
+      paymentMethod: input.payment_method,
+      merchant: goal
+        ? `Savings withdrawal: ${goal.name}`
+        : `Savings withdrawal: ${source.name}`,
+      note: input.note,
+      occurredAt: input.occurred_at,
+      source: "manual",
+      createdAt: now,
+    });
+
+    const entries = buildLedgerEntriesForTransaction({
+      transactionId: txId,
+      userId,
+      type: "transfer",
+      amountPaise: input.amount_paise,
+      sourceWalletId: source.wallet_id,
+      destinationWalletId: dest.wallet_id,
+      categoryId: "",
+      debtId: "",
+      createdAt: now,
+      makeId: randomUUID,
+    });
+
+    const allocation: GoalAllocationRecord | undefined = goal
+      ? {
+          allocation_id: randomUUID(),
+          user_id: userId,
+          goal_id: goal.goal_id,
+          wallet_id: source.wallet_id,
+          transaction_id: txId,
+          signed_amount_paise: -input.amount_paise,
+          created_at: now,
+        }
+      : undefined;
+
+    await this.repo.commitMutation({
+      operation_id: input.operation_id,
+      user_id: userId,
+      action: "savings_withdraw",
+      resource_type: "Transaction",
+      resource_id: txId,
+      appends: {
+        transactions: [tx],
+        ledgerEntries: entries,
+        ...(allocation ? { goalAllocations: [allocation] } : {}),
+      },
+    });
+
+    return { transaction: tx, ...(allocation ? { allocation } : {}) };
+  }
+
+  async upsertSavingsTarget(
+    userId: string,
+    input: {
+      operation_id: string;
+      month?: string;
+      target_paise?: number;
+      exclude_savings_from_safe_to_spend?: boolean;
+    }
+  ): Promise<{ target?: SavingsTargetRecord; exclude_savings_from_safe_to_spend?: boolean }> {
+    const snapshot = await this.repo.getSnapshot();
+    const now = nowUtcIso();
+    const updates: RepositoryMutation["updates"] = [];
+    const appends: RepositoryMutation["appends"] = {};
+    let resultTarget: SavingsTargetRecord | undefined;
+
+    if (input.month !== undefined && input.target_paise !== undefined) {
+      const existing = snapshot.savingsTargets.find(
+        (t) => t.user_id === userId && t.month === input.month
+      );
+      if (existing) {
+        updates.push({
+          sheet: "SavingsTargets",
+          idColumn: "target_id",
+          idValue: existing.target_id,
+          updates: {
+            target_paise: input.target_paise,
+            updated_at: now,
+          },
+        });
+        resultTarget = {
+          ...existing,
+          target_paise: input.target_paise,
+          updated_at: now,
+        };
+      } else {
+        const target: SavingsTargetRecord = {
+          target_id: randomUUID(),
+          user_id: userId,
+          month: input.month,
+          target_paise: input.target_paise,
+          created_at: now,
+          updated_at: now,
+        };
+        appends.savingsTargets = [target];
+        resultTarget = target;
+      }
+    }
+
+    if (input.exclude_savings_from_safe_to_spend !== undefined) {
+      const setting: SettingRecord = {
+        user_id: userId,
+        setting_key: "exclude_savings_from_safe_to_spend",
+        setting_value: input.exclude_savings_from_safe_to_spend ? "true" : "false",
+        updated_at: now,
+      };
+      appends.settings = [setting];
+    }
+
+    if (updates.length === 0 && !appends.savingsTargets && !appends.settings) {
+      throw new DomainValidationError("Provide a monthly target or preference update");
+    }
+
+    await this.repo.commitMutation({
+      operation_id: input.operation_id,
+      user_id: userId,
+      action: "upsert_savings_target",
+      resource_type: "SavingsTarget",
+      resource_id: resultTarget?.target_id ?? userId,
+      ...(updates.length > 0 ? { updates } : {}),
+      ...(Object.keys(appends).length > 0 ? { appends } : {}),
+    });
+
+    return {
+      ...(resultTarget ? { target: resultTarget } : {}),
+      ...(input.exclude_savings_from_safe_to_spend !== undefined
+        ? { exclude_savings_from_safe_to_spend: input.exclude_savings_from_safe_to_spend }
+        : {}),
+    };
+  }
+
+  async createSavingsGoal(
+    userId: string,
+    input: {
+      operation_id: string;
+      name: string;
+      target_amount_paise: number;
+      target_date: string;
+      linked_wallet_id: string;
+      icon: string;
+      description: string;
+      initial_allocation_paise: number;
+    }
+  ): Promise<{ goal: SavingsGoalRecord; allocation?: GoalAllocationRecord }> {
+    const snapshot = await this.repo.getSnapshot();
+    const wallet = snapshot.wallets.find(
+      (w) =>
+        w.wallet_id === input.linked_wallet_id &&
+        w.user_id === userId &&
+        w.status === "active"
+    );
+    if (!wallet) throw new DomainNotFoundError("Linked savings wallet not found");
+    if (!isSavingsWallet(wallet)) {
+      throw new DomainValidationError("Goals must be linked to a savings wallet");
+    }
+
+    const overview = computeSavingsOverview(snapshot, userId, getIstMonthKey(new Date()));
+    const walletSummary = overview.savings_wallets.find(
+      (w) => w.wallet_id === wallet.wallet_id
+    );
+    const unallocated = walletSummary?.unallocated_paise ?? 0;
+
+    if (input.initial_allocation_paise > unallocated) {
+      throw new DomainValidationError(
+        `Cannot allocate ₹${(input.initial_allocation_paise / 100).toFixed(2)}: only ₹${(unallocated / 100).toFixed(2)} is unallocated in "${wallet.name}"`
+      );
+    }
+
+    const now = nowUtcIso();
+    const goal: SavingsGoalRecord = {
+      goal_id: randomUUID(),
+      user_id: userId,
+      linked_wallet_id: wallet.wallet_id,
+      name: input.name,
+      target_amount_paise: input.target_amount_paise,
+      target_date: input.target_date,
+      icon: input.icon || "Target",
+      description: input.description,
+      status:
+        input.initial_allocation_paise >= input.target_amount_paise
+          ? "completed"
+          : "active",
+      created_at: now,
+      updated_at: now,
+    };
+
+    const allocation: GoalAllocationRecord | undefined =
+      input.initial_allocation_paise > 0
+        ? {
+            allocation_id: randomUUID(),
+            user_id: userId,
+            goal_id: goal.goal_id,
+            wallet_id: wallet.wallet_id,
+            transaction_id: "",
+            signed_amount_paise: input.initial_allocation_paise,
+            created_at: now,
+          }
+        : undefined;
+
+    await this.repo.commitMutation({
+      operation_id: input.operation_id,
+      user_id: userId,
+      action: "create_savings_goal",
+      resource_type: "SavingsGoal",
+      resource_id: goal.goal_id,
+      appends: {
+        savingsGoals: [goal],
+        ...(allocation ? { goalAllocations: [allocation] } : {}),
+      },
+    });
+
+    return { goal, ...(allocation ? { allocation } : {}) };
+  }
+
+  async updateSavingsGoal(
+    userId: string,
+    goalId: string,
+    input: {
+      operation_id: string;
+      name?: string;
+      target_amount_paise?: number;
+      target_date?: string;
+      icon?: string;
+      description?: string;
+      status?: SavingsGoalStatus;
+      allocation_delta_paise?: number;
+    }
+  ): Promise<void> {
+    const snapshot = await this.repo.getSnapshot();
+    const goal = snapshot.savingsGoals.find(
+      (g) => g.goal_id === goalId && g.user_id === userId
+    );
+    if (!goal) throw new DomainNotFoundError("Savings goal not found");
+
+    const now = nowUtcIso();
+    const updates: Record<string, string | number> = { updated_at: now };
+    if (input.name !== undefined) updates.name = input.name;
+    if (input.target_amount_paise !== undefined) {
+      updates.target_amount_paise = input.target_amount_paise;
+    }
+    if (input.target_date !== undefined) updates.target_date = input.target_date;
+    if (input.icon !== undefined) updates.icon = input.icon;
+    if (input.description !== undefined) updates.description = input.description;
+    if (input.status !== undefined) updates.status = input.status;
+
+    const appends: RepositoryMutation["appends"] = {};
+    if (input.allocation_delta_paise && input.allocation_delta_paise !== 0) {
+      const overview = computeSavingsOverview(snapshot, userId, getIstMonthKey(new Date()));
+      const walletSummary = overview.savings_wallets.find(
+        (w) => w.wallet_id === goal.linked_wallet_id
+      );
+      const goalSummary = overview.goals.find((g) => g.goal_id === goal.goal_id);
+      const currentAllocated = goalSummary?.allocated_paise ?? 0;
+      const unallocated = walletSummary?.unallocated_paise ?? 0;
+
+      if (
+        input.allocation_delta_paise > 0 &&
+        input.allocation_delta_paise > unallocated
+      ) {
+        throw new DomainValidationError(
+          `Cannot allocate ₹${(input.allocation_delta_paise / 100).toFixed(2)}: only ₹${(unallocated / 100).toFixed(2)} is unallocated in "${walletSummary?.name ?? "wallet"}"`
+        );
+      }
+      if (
+        input.allocation_delta_paise < 0 &&
+        Math.abs(input.allocation_delta_paise) > currentAllocated
+      ) {
+        throw new DomainValidationError(
+          `Cannot release more than currently allocated (₹${(currentAllocated / 100).toFixed(2)})`
+        );
+      }
+
+      appends.goalAllocations = [
+        {
+          allocation_id: randomUUID(),
+          user_id: userId,
+          goal_id: goal.goal_id,
+          wallet_id: goal.linked_wallet_id,
+          transaction_id: "",
+          signed_amount_paise: input.allocation_delta_paise,
+          created_at: now,
+        },
+      ];
+    }
+
+    await this.repo.commitMutation({
+      operation_id: input.operation_id,
+      user_id: userId,
+      action: "update_savings_goal",
+      resource_type: "SavingsGoal",
+      resource_id: goal.goal_id,
+      updates: [
+        {
+          sheet: "SavingsGoals",
+          idColumn: "goal_id",
+          idValue: goal.goal_id,
+          updates,
+        },
+      ],
+      ...(appends.goalAllocations ? { appends } : {}),
+    });
   }
 }

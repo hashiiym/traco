@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowDownLeft,
   ArrowLeftRight,
@@ -12,6 +12,7 @@ import {
   EyeOff,
   FileUp,
   HandCoins,
+  PiggyBank,
   Plus,
   RefreshCw,
   Settings,
@@ -25,7 +26,13 @@ import {
   SkeletonCard,
   StatusPill,
 } from "@/components/ui/primitives";
-import { apiFetch } from "@/lib/utils/api-client";
+import { MonthPicker } from "@/components/ui/month-picker";
+import { useToast } from "@/components/ui/mobile-overlays";
+import {
+  CreateOrLinkSavingsWalletSheet,
+  SavingsDepositSheet,
+} from "@/components/savings/savings-sheets";
+import { apiFetch, newOperationId } from "@/lib/utils/api-client";
 import { formatIstDate, getIstMonthKey } from "@/lib/utils/dates";
 import { formatPaiseToInr } from "@/lib/utils/money";
 import {
@@ -42,6 +49,10 @@ import type {
   WalletWithBalance,
 } from "@/types/domain";
 import type { BudgetUtilization } from "@/domain/budgets/engine";
+import type {
+  MonthlySavingsProgress,
+  SavingsOverview,
+} from "@/domain/savings/engine";
 
 interface DashboardResponse {
   user: UserRecord;
@@ -50,6 +61,8 @@ interface DashboardResponse {
     available_balance_paise: number;
     cash_balance_paise: number;
     bank_balance_paise: number;
+    reserved_savings_paise: number;
+    spendable_outside_savings_paise: number;
     net_financial_position_paise: number;
   };
   debts: {
@@ -67,6 +80,14 @@ interface DashboardResponse {
     days_remaining: number;
     basis: string;
   };
+  savings: {
+    total_savings_balance_paise: number;
+    spendable_outside_savings_paise: number;
+    exclude_savings_from_safe_to_spend: boolean;
+    target: MonthlySavingsProgress;
+    savings_wallet_count: number;
+    active_goals_count: number;
+  };
   wallets: WalletWithBalance[];
   categories: CategoryRecord[];
   contacts: ContactRecord[];
@@ -75,13 +96,53 @@ interface DashboardResponse {
 }
 
 export default function DashboardPage() {
+  const queryClient = useQueryClient();
+  const { showToast } = useToast();
   const [month, setMonth] = useState(() => getIstMonthKey(new Date()));
   const [hideBalances, setHideBalances] = useState(false);
+  const [depositSheetOpen, setDepositSheetOpen] = useState(false);
+  const [walletSetupOpen, setWalletSetupOpen] = useState(false);
+  const [togglingSafeToSpend, setTogglingSafeToSpend] = useState(false);
 
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: ["dashboard", month],
     queryFn: () => apiFetch<DashboardResponse>(`/api/dashboard?month=${month}`),
   });
+
+  const savingsGoalsQuery = useQuery({
+    queryKey: ["savings", month],
+    queryFn: () => apiFetch<SavingsOverview>(`/api/savings?month=${month}`),
+    enabled: depositSheetOpen,
+  });
+
+  async function handleToggleSafeToSpend() {
+    if (!data || togglingSafeToSpend) return;
+    setTogglingSafeToSpend(true);
+    try {
+      const nextVal = !data.savings.exclude_savings_from_safe_to_spend;
+      await apiFetch("/api/savings/target", {
+        method: "POST",
+        body: JSON.stringify({
+          operation_id: newOperationId(),
+          exclude_savings_from_safe_to_spend: nextVal,
+        }),
+      });
+      await queryClient.invalidateQueries();
+      showToast(
+        nextVal
+          ? "Savings excluded from daily safe-to-spend"
+          : "Savings included in daily safe-to-spend",
+        "success"
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Could not update preference",
+        "error"
+      );
+    } finally {
+      setTogglingSafeToSpend(false);
+    }
+  }
 
   if (isLoading) {
     return (
@@ -181,12 +242,10 @@ export default function DashboardPage() {
           </h1>
         </div>
         <div className="flex items-center gap-2">
-          <input
-            type="month"
-            aria-label="Select month"
+          <MonthPicker
+            ariaLabel="Select month"
             value={month}
-            onChange={(e) => setMonth(e.target.value)}
-            className="min-h-[44px] rounded-full border border-[#DDDDDD] bg-white px-3.5 text-base sm:text-xs font-medium text-[#171717] focus:border-[#202123] focus:outline-none"
+            onChange={setMonth}
           />
           <Link
             href="/settings"
@@ -256,13 +315,23 @@ export default function DashboardPage() {
             </div>
           </div>
 
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-white/10 px-3.5 py-2.5 text-xs">
-            <span className="text-white/75">Net position (incl. debts)</span>
-            <span className="font-semibold tabular-nums">
-              {formatPaiseToInr(data.balances.net_financial_position_paise, {
-                mask: hideBalances,
-              })}
-            </span>
+          <div className="mt-4 grid grid-cols-1 gap-2 rounded-2xl bg-white/10 px-3.5 py-2.5 text-xs sm:grid-cols-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-white/75">Outside reserved savings</span>
+              <span className="font-semibold tabular-nums">
+                {formatPaiseToInr(data.balances.spendable_outside_savings_paise, {
+                  mask: hideBalances,
+                })}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-white/75">Net position (incl. debts)</span>
+              <span className="font-semibold tabular-nums">
+                {formatPaiseToInr(data.balances.net_financial_position_paise, {
+                  mask: hideBalances,
+                })}
+              </span>
+            </div>
           </div>
 
           {data.last_transaction && (
@@ -509,18 +578,149 @@ export default function DashboardPage() {
             </div>
           )}
 
-          <p className="mt-3 text-[11px] text-[#737373] tabular-nums">
-            Safe-to-spend estimate:{" "}
-            <strong className="text-[#171717]">
-              {formatPaiseToInr(data.safe_to_spend.daily_estimate_paise, {
-                mask: hideBalances,
-              })}
-              /day
-            </strong>{" "}
-            ({data.safe_to_spend.days_remaining}d left, estimate only).
-          </p>
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+            <p className="text-[11px] text-[#737373] tabular-nums">
+              Safe-to-spend estimate:{" "}
+              <strong className="text-[#171717]">
+                {formatPaiseToInr(data.safe_to_spend.daily_estimate_paise, {
+                  mask: hideBalances,
+                })}
+                /day
+              </strong>{" "}
+              ({data.safe_to_spend.days_remaining}d left
+              {data.savings.exclude_savings_from_safe_to_spend
+                ? ", excl. savings"
+                : ", estimate only"}
+              ).
+            </p>
+            <button
+              type="button"
+              disabled={togglingSafeToSpend}
+              onClick={handleToggleSafeToSpend}
+              className="text-[11px] font-medium text-[#171717] underline underline-offset-2 hover:text-[#737373] disabled:opacity-50"
+            >
+              {data.savings.exclude_savings_from_safe_to_spend
+                ? "Include savings"
+                : "Exclude savings"}
+            </button>
+          </div>
         </Card>
       </div>
+
+      {/* Savings Summary Card */}
+      <Card className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#202123] text-[#67F542]">
+              <PiggyBank className="h-5 w-5" />
+            </span>
+            <div>
+              <h2 className="text-sm font-semibold text-[#171717]">Savings tracker</h2>
+              <p className="text-xs text-[#737373]">
+                {data.savings.savings_wallet_count > 0
+                  ? `${data.savings.savings_wallet_count} savings ${
+                      data.savings.savings_wallet_count === 1 ? "wallet" : "wallets"
+                    } • ${data.savings.active_goals_count} active ${
+                      data.savings.active_goals_count === 1 ? "goal" : "goals"
+                    }`
+                  : "Set aside savings separately from everyday spendable money."}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => {
+                if (data.savings.savings_wallet_count === 0) {
+                  setWalletSetupOpen(true);
+                } else {
+                  setDepositSheetOpen(true);
+                }
+              }}
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>
+                {data.savings.savings_wallet_count === 0
+                  ? "Setup savings"
+                  : "Add savings"}
+              </span>
+            </Button>
+            <Link
+              href="/savings"
+              className="inline-flex min-h-[38px] items-center gap-1 rounded-full border border-[#DDDDDD] bg-white px-3.5 text-xs font-medium text-[#171717] hover:bg-[#F7F7F7]"
+            >
+              <span>View savings</span>
+              <ChevronRight className="h-3.5 w-3.5" />
+            </Link>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+          <div className="rounded-2xl bg-[#F7F7F7] p-3">
+            <span className="block text-[11px] text-[#737373]">Total savings</span>
+            <span className="mt-1 block text-base font-semibold text-[#171717] tabular-nums">
+              {formatPaiseToInr(data.savings.total_savings_balance_paise, {
+                mask: hideBalances,
+              })}
+            </span>
+          </div>
+          <div className="rounded-2xl bg-[#F7F7F7] p-3">
+            <span className="block text-[11px] text-[#737373]">Saved this month</span>
+            <span
+              className={`mt-1 block text-base font-semibold tabular-nums ${
+                data.savings.target.net_saved_paise >= 0
+                  ? "text-[#3E7E26]"
+                  : "text-[#962F2F]"
+              }`}
+            >
+              {formatPaiseToInr(data.savings.target.net_saved_paise, {
+                mask: hideBalances,
+                showSign: true,
+              })}
+            </span>
+          </div>
+          <div className="col-span-2 rounded-2xl bg-[#F7F7F7] p-3 sm:col-span-1">
+            <span className="block text-[11px] text-[#737373]">Monthly target</span>
+            <span className="mt-1 block text-base font-semibold text-[#171717] tabular-nums">
+              {data.savings.target.target_paise > 0
+                ? formatPaiseToInr(data.savings.target.target_paise, {
+                    mask: hideBalances,
+                  })
+                : "Not set"}
+            </span>
+          </div>
+        </div>
+
+        {data.savings.target.target_paise > 0 && (
+          <div>
+            <div className="flex items-center justify-between text-xs text-[#737373] tabular-nums">
+              <span>
+                {data.savings.target.achieved
+                  ? "Monthly target achieved"
+                  : `Remaining: ${formatPaiseToInr(data.savings.target.remaining_paise, {
+                      mask: hideBalances,
+                    })}`}
+              </span>
+              <span>{data.savings.target.percent_completed}%</span>
+            </div>
+            <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-[#EDEDED]">
+              <div
+                className={`h-full rounded-full transition-all duration-200 ${
+                  data.savings.target.achieved ? "bg-[#67B54B]" : "bg-[#202123]"
+                }`}
+                style={{
+                  width: `${Math.min(
+                    100,
+                    Math.max(0, data.savings.target.percent_completed)
+                  )}%`,
+                }}
+              />
+            </div>
+          </div>
+        )}
+      </Card>
 
       {/* 8. Recent Transactions */}
       <Card>
@@ -606,6 +806,31 @@ export default function DashboardPage() {
           </div>
         )}
       </Card>
+
+      {depositSheetOpen && (
+        <SavingsDepositSheet
+          open={depositSheetOpen}
+          onClose={() => setDepositSheetOpen(false)}
+          fundingWallets={data.wallets.filter((w) => w.type !== "savings")}
+          savingsWallets={(savingsGoalsQuery.data?.savings_wallets ??
+            data.wallets
+              .filter((w) => w.type === "savings")
+              .map((w) => ({
+                ...w,
+                allocated_paise: 0,
+                unallocated_paise: w.current_balance_paise,
+              })))}
+          goals={savingsGoalsQuery.data?.goals ?? []}
+        />
+      )}
+
+      {walletSetupOpen && (
+        <CreateOrLinkSavingsWalletSheet
+          open={walletSetupOpen}
+          onClose={() => setWalletSetupOpen(false)}
+          nonSavingsWallets={data.wallets.filter((w) => w.type !== "savings")}
+        />
+      )}
     </div>
   );
 }

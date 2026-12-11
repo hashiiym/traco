@@ -165,3 +165,55 @@ export function istDatetimeLocalToUtcIso(localValue: string): string {
   const utcMs = Date.UTC(y, m - 1, d, hh, mm, 0, 0) - IST_OFFSET_MS;
   return new Date(utcMs).toISOString();
 }
+
+export function shiftMonthKey(monthKey: string, deltaMonths: number): string {
+  const match = /^(\d{4})-(\d{2})$/.exec(monthKey);
+  if (!match) {
+    throw new Error(`Invalid month key "${monthKey}". Expected YYYY-MM`);
+  }
+  const year = Number.parseInt(match[1], 10);
+  const month = Number.parseInt(match[2], 10) - 1;
+  const shifted = new Date(Date.UTC(year, month + deltaMonths, 15));
+  return `${shifted.getUTCFullYear()}-${String(shifted.getUTCMonth() + 1).padStart(2, "0")}`;
+}
+
+export function formatIstMonthLabel(
+  monthKey: string,
+  monthFormat: "long" | "short" = "long"
+): string {
+  const match = /^(\d{4})-(\d{2})$/.exec(monthKey);
+  if (!match) return monthKey;
+  const year = Number.parseInt(match[1], 10);
+  const month = Number.parseInt(match[2], 10) - 1;
+  const date = new Date(Date.UTC(year, month, 15, 0, 0, 0, 0));
+  return new Intl.DateTimeFormat("en-IN", {
+    timeZone: "UTC",
+    month: monthFormat,
+    year: "numeric",
+  }).format(date);
+}
+
+export function getRecentIstMonthKeys(endMonthKey: string, count: number): string[] {
+  const keys: string[] = [];
+  for (let i = count - 1; i >= 0; i--) {
+    keys.push(shiftMonthKey(endMonthKey, -i));
+  }
+  return keys;
+}
+
+export function getMonthsUntilTargetDate(
+  fromMonthKey: string,
+  targetDateStr: string
+): number | null {
+  if (!targetDateStr) return null;
+  const fromMatch = /^(\d{4})-(\d{2})$/.exec(fromMonthKey);
+  const targetMatch = /^(\d{4})-(\d{2})/.exec(targetDateStr.trim());
+  if (!fromMatch || !targetMatch) return null;
+
+  const fromIdx =
+    Number.parseInt(fromMatch[1], 10) * 12 + (Number.parseInt(fromMatch[2], 10) - 1);
+  const targetIdx =
+    Number.parseInt(targetMatch[1], 10) * 12 + (Number.parseInt(targetMatch[2], 10) - 1);
+  const diff = targetIdx - fromIdx + 1;
+  return Math.max(1, diff);
+}

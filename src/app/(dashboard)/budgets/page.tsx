@@ -12,6 +12,7 @@ import {
   SkeletonCard,
   StatusPill,
 } from "@/components/ui/primitives";
+import { MonthPicker } from "@/components/ui/month-picker";
 import { apiFetch, newOperationId } from "@/lib/utils/api-client";
 import { getIstMonthKey } from "@/lib/utils/dates";
 import { formatPaiseToInr, parseInrToPaise } from "@/lib/utils/money";
@@ -108,12 +109,10 @@ export default function BudgetsPage() {
             Monthly overall and category spending limits. Transfers and debts never consume budgets.
           </p>
         </div>
-        <input
-          type="month"
-          aria-label="Budget month"
+        <MonthPicker
+          ariaLabel="Budget month"
           value={month}
-          onChange={(e) => setMonth(e.target.value)}
-          className="min-h-[44px] rounded-full border border-[#DDDDDD] bg-white px-4 text-base sm:text-xs font-medium"
+          onChange={setMonth}
         />
       </header>
 

@@ -2,7 +2,9 @@ import { JWT } from "google-auth-library";
 import { getValidatedSheetsReadEnv } from "@/lib/config/env";
 import {
   ALL_SHEET_NAMES,
+  CORE_SHEET_NAMES,
   deserializeSheetRows,
+  OPTIONAL_V1_1_SHEET_NAMES,
   SCHEMA_VERSION,
   SHEET_HEADERS,
   validateSheetHeader,
@@ -91,20 +93,51 @@ interface ValueRange {
   values?: unknown[][];
 }
 
+async function fetchExistingSheetTitles(token: string, sheetId: string): Promise<Set<string>> {
+  const metaRes = await fetchWithRetry(
+    `${SHEETS_API_BASE}/${encodeURIComponent(sheetId)}?fields=sheets.properties.title`,
+    { method: "GET", headers: { Authorization: `Bearer ${token}` } }
+  );
+  if (!metaRes.ok) {
+    throw new Error(`Failed to fetch spreadsheet metadata (HTTP ${metaRes.status})`);
+  }
+  const meta = (await metaRes.json()) as {
+    sheets?: Array<{ properties?: { title?: string } }>;
+  };
+  return new Set(
+    (meta.sheets ?? []).map((s) => s.properties?.title).filter(Boolean) as string[]
+  );
+}
+
 /**
- * Reads all 14 sheets in a single batched Google Sheets API request.
+ * Reads all sheets in a single batched Google Sheets API request.
+ * Backward-compatible with V1.0 (14-sheet) spreadsheets before V1.1 savings tabs are initialized.
  */
 export async function readFullSnapshotFromSheets(): Promise<DatabaseSnapshot> {
   const { token, sheetId } = await getAccessToken();
-  const rangesQuery = ALL_SHEET_NAMES.map(
-    (name) => `ranges=${encodeURIComponent(`${name}!A:Z`)}`
-  ).join("&");
 
-  const url = `${SHEETS_API_BASE}/${encodeURIComponent(sheetId)}/values:batchGet?${rangesQuery}&valueRenderOption=UNFORMATTED_VALUE`;
-  const res = await fetchWithRetry(url, {
-    method: "GET",
-    headers: { Authorization: `Bearer ${token}` },
-  });
+  const fetchBatch = async (names: SheetName[]) => {
+    const rangesQuery = names
+      .map((name) => `ranges=${encodeURIComponent(`${name}!A:Z`)}`)
+      .join("&");
+    const url = `${SHEETS_API_BASE}/${encodeURIComponent(sheetId)}/values:batchGet?${rangesQuery}&valueRenderOption=UNFORMATTED_VALUE`;
+    return fetchWithRetry(url, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  };
+
+  let targetSheets: SheetName[] = [...ALL_SHEET_NAMES];
+  let res = await fetchBatch(targetSheets);
+
+  if (res.status === 400) {
+    // Fallback for V1.0 spreadsheets where optional V1.1 savings sheets have not been created yet
+    const existingTitles = await fetchExistingSheetTitles(token, sheetId);
+    targetSheets = ALL_SHEET_NAMES.filter(
+      (name) => !OPTIONAL_V1_1_SHEET_NAMES.has(name) || existingTitles.has(name)
+    );
+    res = await fetchBatch(targetSheets);
+  }
 
   if (!res.ok) {
     throw new Error(`Google Sheets read failed (HTTP ${res.status})`);
@@ -113,7 +146,7 @@ export async function readFullSnapshotFromSheets(): Promise<DatabaseSnapshot> {
   const data = (await res.json()) as { valueRanges?: ValueRange[] };
   const byName = new Map<SheetName, unknown[][] | undefined>();
   const ranges = data.valueRanges ?? [];
-  ALL_SHEET_NAMES.forEach((name, idx) => {
+  targetSheets.forEach((name, idx) => {
     byName.set(name, ranges[idx]?.values);
   });
 
@@ -132,30 +165,54 @@ export async function readFullSnapshotFromSheets(): Promise<DatabaseSnapshot> {
     reconciliations: deserializeSheetRows("Reconciliations", byName.get("Reconciliations")),
     auditLogs: deserializeSheetRows("AuditLogs", byName.get("AuditLogs")),
     settings: deserializeSheetRows("Settings", byName.get("Settings")),
+    savingsTargets: deserializeSheetRows("SavingsTargets", byName.get("SavingsTargets")),
+    savingsGoals: deserializeSheetRows("SavingsGoals", byName.get("SavingsGoals")),
+    goalAllocations: deserializeSheetRows("GoalAllocations", byName.get("GoalAllocations")),
   };
 }
 
 /**
- * Verifies Google Sheets connectivity and validates all 14 versioned headers
+ * Verifies Google Sheets connectivity and validates versioned headers
  * without returning or logging any credentials, IDs, or private records.
  */
 export async function verifyGoogleSheetsConnectivity(): Promise<{
   ok: boolean;
   sheets_verified: number;
   schema_version: string;
+  v1_1_savings_sheets_ready: boolean;
+  missing_optional_sheets?: string[];
 }> {
   const { token, sheetId } = await getAccessToken();
-  const rangesQuery = ALL_SHEET_NAMES.map(
-    (name) => `ranges=${encodeURIComponent(`${name}!1:1`)}`
-  ).join("&");
 
-  const res = await fetchWithRetry(
-    `${SHEETS_API_BASE}/${encodeURIComponent(sheetId)}/values:batchGet?${rangesQuery}`,
-    {
-      method: "GET",
-      headers: { Authorization: `Bearer ${token}` },
-    }
-  );
+  const checkSheets = async (names: SheetName[]) => {
+    const rangesQuery = names
+      .map((name) => `ranges=${encodeURIComponent(`${name}!1:1`)}`)
+      .join("&");
+    return fetchWithRetry(
+      `${SHEETS_API_BASE}/${encodeURIComponent(sheetId)}/values:batchGet?${rangesQuery}`,
+      {
+        method: "GET",
+        headers: { Authorization: `Bearer ${token}` },
+      }
+    );
+  };
+
+  let targetSheets: SheetName[] = [...ALL_SHEET_NAMES];
+  let missingOptional: string[] = [];
+  let res = await checkSheets(targetSheets);
+
+  if (res.status === 400) {
+    const existingTitles = await fetchExistingSheetTitles(token, sheetId);
+    targetSheets = CORE_SHEET_NAMES.concat(
+      ALL_SHEET_NAMES.filter(
+        (n) => OPTIONAL_V1_1_SHEET_NAMES.has(n) && existingTitles.has(n)
+      )
+    );
+    missingOptional = ALL_SHEET_NAMES.filter(
+      (n) => OPTIONAL_V1_1_SHEET_NAMES.has(n) && !existingTitles.has(n)
+    );
+    res = await checkSheets(targetSheets);
+  }
 
   if (!res.ok) {
     throw new Error(`Google Sheets connectivity check failed (HTTP ${res.status})`);
@@ -164,14 +221,16 @@ export async function verifyGoogleSheetsConnectivity(): Promise<{
   const data = (await res.json()) as { valueRanges?: ValueRange[] };
   const ranges = data.valueRanges ?? [];
 
-  ALL_SHEET_NAMES.forEach((name, idx) => {
+  targetSheets.forEach((name, idx) => {
     validateSheetHeader(name, ranges[idx]?.values?.[0]);
   });
 
   return {
     ok: true,
-    sheets_verified: ALL_SHEET_NAMES.length,
+    sheets_verified: targetSheets.length,
     schema_version: SCHEMA_VERSION,
+    v1_1_savings_sheets_ready: missingOptional.length === 0,
+    ...(missingOptional.length > 0 ? { missing_optional_sheets: missingOptional } : {}),
   };
 }
 

@@ -105,6 +105,7 @@ function TransactionEditCard({
   }
 
   async function handleVoid() {
+    if (voiding || isVoided) return;
     setActionError(null);
     setVoiding(true);
     try {
@@ -114,12 +115,12 @@ function TransactionEditCard({
           method: "DELETE",
         }
       );
-      showToast("Transaction voided", "success");
+      showToast("Transaction undone", "success");
       await queryClient.invalidateQueries();
       router.push("/transactions");
       router.refresh();
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Failed to void transaction");
+      setActionError(err instanceof Error ? err.message : "Failed to undo transaction");
       setVoiding(false);
       setConfirmVoidOpen(false);
     }
@@ -216,7 +217,7 @@ function TransactionEditCard({
                 disabled={voiding || saving}
               >
                 <Trash2 className="h-4 w-4" />
-                <span>{voiding ? "Voiding..." : "Void transaction"}</span>
+                <span>{voiding ? "Undoing..." : "Undo transaction"}</span>
               </Button>
               <Button type="submit" disabled={saving || voiding}>
                 <Save className="h-4 w-4" />
@@ -228,8 +229,8 @@ function TransactionEditCard({
           <div className="space-y-3 text-sm text-[#737373]">
             <p>
               {isVoided
-                ? "This transaction has been voided and reversed on the ledger."
-                : "Debt transactions are locked for direct editing to preserve repayment consistency. You may void it if no active repayments exist."}
+                ? "This transaction has been undone and reversed on the ledger while remaining preserved in your audit trail."
+                : "Debt transactions are locked for direct editing to preserve repayment consistency. You may undo this entry if no active repayments exist."}
             </p>
             {!isVoided && (
               <Button
@@ -239,7 +240,7 @@ function TransactionEditCard({
                 disabled={voiding}
               >
                 <Trash2 className="h-4 w-4" />
-                <span>{voiding ? "Voiding..." : "Void debt transaction"}</span>
+                <span>{voiding ? "Undoing..." : "Undo debt transaction"}</span>
               </Button>
             )}
           </div>
@@ -250,9 +251,9 @@ function TransactionEditCard({
         open={confirmVoidOpen}
         onClose={() => setConfirmVoidOpen(false)}
         onConfirm={handleVoid}
-        title="Void this transaction?"
-        description="Voiding reverses this transaction on the ledger and updates affected wallet balances immediately."
-        confirmLabel="Void transaction"
+        title="Undo this transaction?"
+        description="Undoing reverses this entry's financial effect on wallet balances, budgets, debts, and savings while keeping the original record for your audit trail."
+        confirmLabel="Undo transaction"
         loading={voiding}
       />
     </>
@@ -310,7 +311,7 @@ export default function TransactionDetailPage({
                 {TRANSACTION_TYPE_LABELS[tx.type]}
               </h1>
               <StatusPill tone={isVoided ? "error" : "income"}>
-                {isVoided ? "Voided" : "Posted"}
+                {tx.reversal_of ? "Reversal" : tx.status === "voided" ? "Undone" : "Posted"}
               </StatusPill>
             </div>
             <p className="text-xs text-[#737373]">

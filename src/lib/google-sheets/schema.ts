@@ -1,7 +1,7 @@
 import { escapeSpreadsheetFormula, unescapeSpreadsheetFormula } from "@/lib/security/sanitize";
 import type { DatabaseSnapshot } from "@/types/domain";
 
-export const SCHEMA_VERSION = "1.0.0";
+export const SCHEMA_VERSION = "1.1.0";
 export const SPREADSHEET_NAME = "TRACO_DATABASE";
 
 export const SHEET_HEADERS = {
@@ -142,11 +142,51 @@ export const SHEET_HEADERS = {
     "created_at",
   ],
   Settings: ["user_id", "setting_key", "setting_value", "updated_at"],
+  SavingsTargets: [
+    "target_id",
+    "user_id",
+    "month",
+    "target_paise",
+    "created_at",
+    "updated_at",
+  ],
+  SavingsGoals: [
+    "goal_id",
+    "user_id",
+    "linked_wallet_id",
+    "name",
+    "target_amount_paise",
+    "target_date",
+    "icon",
+    "description",
+    "status",
+    "created_at",
+    "updated_at",
+  ],
+  GoalAllocations: [
+    "allocation_id",
+    "user_id",
+    "goal_id",
+    "wallet_id",
+    "transaction_id",
+    "signed_amount_paise",
+    "created_at",
+  ],
 } as const;
 
 export type SheetName = keyof typeof SHEET_HEADERS;
 
 export const ALL_SHEET_NAMES = Object.keys(SHEET_HEADERS) as SheetName[];
+
+export const OPTIONAL_V1_1_SHEET_NAMES: ReadonlySet<SheetName> = new Set([
+  "SavingsTargets",
+  "SavingsGoals",
+  "GoalAllocations",
+]);
+
+export const CORE_SHEET_NAMES = ALL_SHEET_NAMES.filter(
+  (name) => !OPTIONAL_V1_1_SHEET_NAMES.has(name)
+);
 
 const INTEGER_COLUMNS = new Set([
   "opening_balance_paise",
@@ -154,6 +194,8 @@ const INTEGER_COLUMNS = new Set([
   "signed_amount_paise",
   "original_amount_paise",
   "limit_paise",
+  "target_paise",
+  "target_amount_paise",
   "imported_count",
   "skipped_count",
   "recorded_balance_paise",
@@ -241,5 +283,8 @@ export function emptySnapshot(): DatabaseSnapshot {
     reconciliations: [],
     auditLogs: [],
     settings: [],
+    savingsTargets: [],
+    savingsGoals: [],
+    goalAllocations: [],
   };
 }

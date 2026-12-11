@@ -12,7 +12,7 @@
  */
 
 var MAX_SKEW_SECONDS = 300; // 5 minutes replay protection window
-var GATEWAY_SCHEMA_VERSION = "1.0.0";
+var GATEWAY_SCHEMA_VERSION = "1.1.0";
 var REQUIRED_SHEETS = [
   "Users",
   "Wallets",
@@ -28,6 +28,11 @@ var REQUIRED_SHEETS = [
   "Reconciliations",
   "AuditLogs",
   "Settings"
+];
+var OPTIONAL_V1_1_SHEETS = [
+  "SavingsTargets",
+  "SavingsGoals",
+  "GoalAllocations"
 ];
 
 /**
@@ -201,6 +206,14 @@ function handlePingCheck(sheetId) {
       message: "Schema not initialized. Missing sheets: " + missing.join(", ")
     });
   }
+  var missingOptional = [];
+  for (var j = 0; j < OPTIONAL_V1_1_SHEETS.length; j++) {
+    if (pingSs.getSheetByName(OPTIONAL_V1_1_SHEETS[j])) {
+      verified++;
+    } else {
+      missingOptional.push(OPTIONAL_V1_1_SHEETS[j]);
+    }
+  }
   var sheetsServiceEnabled =
     typeof Sheets !== "undefined" &&
     Boolean(Sheets && Sheets.Spreadsheets && Sheets.Spreadsheets.Values);
@@ -210,6 +223,8 @@ function handlePingCheck(sheetId) {
     status: "pong",
     schema_version: GATEWAY_SCHEMA_VERSION,
     sheets_verified: verified,
+    v1_1_savings_sheets_ready: missingOptional.length === 0,
+    missing_optional_sheets: missingOptional,
     sheets_service_enabled: sheetsServiceEnabled
   });
 }

@@ -42,6 +42,7 @@ export const CreateWalletSchema = z.object({
 export const UpdateWalletSchema = z.object({
   operation_id: z.string().min(8).max(100),
   name: z.string().trim().min(1).max(80).optional(),
+  type: WalletTypeSchema.optional(),
   bank_name: z.string().trim().max(80).optional(),
   masked_identifier: z.string().trim().max(24).optional(),
   opening_balance_paise: z.number().int().finite().optional(),
@@ -187,4 +188,68 @@ export const ImportCommitSchema = z.object({
   period_end: z.string(),
   parser_version: z.string().min(1).max(32),
   rows: z.array(ImportCandidateSchema).max(5000),
+});
+
+export const SavingsDepositSchema = z.object({
+  operation_id: z.string().min(8).max(100),
+  amount_paise: z.number().int().positive("Amount must be greater than zero"),
+  source_wallet_id: z.string().min(1, "Source wallet is required"),
+  destination_wallet_id: z.string().min(1, "Destination savings wallet is required"),
+  goal_id: z.string().optional().default(""),
+  payment_method: PaymentMethodSchema.optional().default("bank_transfer"),
+  note: z.string().trim().max(240).optional().default(""),
+  occurred_at: z.string().datetime({ offset: true }),
+});
+
+export const SavingsWithdrawSchema = z.object({
+  operation_id: z.string().min(8).max(100),
+  amount_paise: z.number().int().positive("Amount must be greater than zero"),
+  source_wallet_id: z.string().min(1, "Source savings wallet is required"),
+  destination_wallet_id: z.string().min(1, "Destination wallet is required"),
+  goal_id: z.string().optional().default(""),
+  payment_method: PaymentMethodSchema.optional().default("bank_transfer"),
+  note: z.string().trim().max(240).optional().default(""),
+  occurred_at: z.string().datetime({ offset: true }),
+});
+
+export const UpsertSavingsTargetSchema = z.object({
+  operation_id: z.string().min(8).max(100),
+  month: z
+    .string()
+    .regex(/^(\d{4}-\d{2}|default)$/, "Month must be YYYY-MM or default")
+    .optional(),
+  target_paise: z.number().int().nonnegative().optional(),
+  exclude_savings_from_safe_to_spend: z.boolean().optional(),
+});
+
+export const CreateSavingsGoalSchema = z.object({
+  operation_id: z.string().min(8).max(100),
+  name: z.string().trim().min(1, "Goal name is required").max(80),
+  target_amount_paise: z
+    .number()
+    .int()
+    .positive("Target amount must be greater than zero"),
+  target_date: z
+    .string()
+    .regex(/^(\d{4}-\d{2}-\d{2})?$/, "Target date must be YYYY-MM-DD")
+    .optional()
+    .default(""),
+  linked_wallet_id: z.string().min(1, "Linked savings wallet is required"),
+  icon: z.string().trim().max(40).optional().default("Target"),
+  description: z.string().trim().max(240).optional().default(""),
+  initial_allocation_paise: z.number().int().nonnegative().optional().default(0),
+});
+
+export const UpdateSavingsGoalSchema = z.object({
+  operation_id: z.string().min(8).max(100),
+  name: z.string().trim().min(1).max(80).optional(),
+  target_amount_paise: z.number().int().positive().optional(),
+  target_date: z
+    .string()
+    .regex(/^(\d{4}-\d{2}-\d{2})?$/, "Target date must be YYYY-MM-DD")
+    .optional(),
+  icon: z.string().trim().max(40).optional(),
+  description: z.string().trim().max(240).optional(),
+  status: z.enum(["active", "completed", "archived"]).optional(),
+  allocation_delta_paise: z.number().int().optional(),
 });

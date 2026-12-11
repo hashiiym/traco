@@ -5,10 +5,13 @@ import type {
   ContactRecord,
   DatabaseSnapshot,
   DebtRecord,
+  GoalAllocationRecord,
   ImportBatchRecord,
   LedgerEntryRecord,
   MerchantRuleRecord,
   ReconciliationRecord,
+  SavingsGoalRecord,
+  SavingsTargetRecord,
   SettingRecord,
   SettlementRecord,
   TransactionRecord,
@@ -43,6 +46,9 @@ export interface RepositoryMutation {
     merchantRules: MerchantRuleRecord[];
     reconciliations: ReconciliationRecord[];
     settings: SettingRecord[];
+    savingsTargets: SavingsTargetRecord[];
+    savingsGoals: SavingsGoalRecord[];
+    goalAllocations: GoalAllocationRecord[];
   }>;
   updates?: RowUpdateInstruction[];
 }

@@ -13,7 +13,12 @@ async function main() {
   const versionSetting = snapshot.settings.find(
     (s) => s.user_id === "system" && s.setting_key === "schema_version"
   );
-  console.log(`Verified ${conn.sheets_verified} sheets cleanly.`);
+  console.log(`Verified ${conn.sheets_verified} sheets cleanly (v1.1 savings sheets ready: ${conn.v1_1_savings_sheets_ready}).`);
+  if (conn.missing_optional_sheets?.length) {
+    console.log(
+      `Note: Run "npm run db:setup" to create V1.1 savings sheets: ${conn.missing_optional_sheets.join(", ")}`
+    );
+  }
   console.log("Recorded schema version:", versionSetting?.setting_value ?? "not recorded");
   console.log(
     `Row counts — Users: ${snapshot.users.length}, Wallets: ${snapshot.wallets.length}, Transactions: ${snapshot.transactions.length}`

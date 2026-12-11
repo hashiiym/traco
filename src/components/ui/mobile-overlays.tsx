@@ -5,6 +5,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -134,14 +135,29 @@ export function ConfirmDialog({
   );
 }
 
+export interface ToastAction {
+  label: string;
+  onClick: () => Promise<void> | void;
+}
+
+export interface ToastOptions {
+  tone?: "neutral" | "success" | "error";
+  durationMs?: number;
+  action?: ToastAction;
+}
+
 interface ToastItem {
   id: number;
   message: string;
   tone: "neutral" | "success" | "error";
+  action?: ToastAction;
 }
 
 interface ToastContextValue {
-  showToast: (message: string, tone?: ToastItem["tone"]) => void;
+  showToast: (
+    message: string,
+    toneOrOptions?: ToastItem["tone"] | ToastOptions
+  ) => void;
 }
 
 const ToastContext = createContext<ToastContextValue>({
@@ -154,17 +170,69 @@ export function useToast() {
 
 export function ToastHost({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [pendingId, setPendingId] = useState<number | null>(null);
+  const timersRef = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map());
+
+  const dismissToast = useCallback((id: number) => {
+    const timer = timersRef.current.get(id);
+    if (timer) {
+      clearTimeout(timer);
+      timersRef.current.delete(id);
+    }
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  useEffect(() => {
+    const timers = timersRef.current;
+    return () => {
+      for (const timer of timers.values()) {
+        clearTimeout(timer);
+      }
+      timers.clear();
+    };
+  }, []);
 
   const showToast = useCallback(
-    (message: string, tone: ToastItem["tone"] = "neutral") => {
+    (
+      message: string,
+      toneOrOptions: ToastItem["tone"] | ToastOptions = "neutral"
+    ) => {
+      const options: ToastOptions =
+        typeof toneOrOptions === "string"
+          ? { tone: toneOrOptions }
+          : toneOrOptions;
+      const tone = options.tone ?? "neutral";
+      const durationMs = options.durationMs ?? (options.action ? 10_000 : 3200);
       const id = Date.now() + Math.floor(Math.random() * 1000);
-      setToasts((prev) => [...prev.slice(-2), { id, message, tone }]);
-      setTimeout(() => {
+
+      setToasts((prev) => [
+        ...prev.slice(-2),
+        { id, message, tone, action: options.action },
+      ]);
+      const timer = setTimeout(() => {
+        timersRef.current.delete(id);
         setToasts((prev) => prev.filter((t) => t.id !== id));
-      }, 3200);
+      }, durationMs);
+      timersRef.current.set(id, timer);
     },
     []
   );
+
+  async function handleAction(toast: ToastItem) {
+    if (!toast.action || pendingId === toast.id) return;
+    const timer = timersRef.current.get(toast.id);
+    if (timer) {
+      clearTimeout(timer);
+      timersRef.current.delete(toast.id);
+    }
+    setPendingId(toast.id);
+    try {
+      await toast.action.onClick();
+    } finally {
+      setPendingId((cur) => (cur === toast.id ? null : cur));
+      dismissToast(toast.id);
+    }
+  }
 
   return (
     <ToastContext.Provider value={{ showToast }}>
@@ -177,8 +245,9 @@ export function ToastHost({ children }: { children: ReactNode }) {
           {toasts.map((t) => (
             <div
               key={t.id}
+              role="status"
               className={cn(
-                "pointer-events-auto rounded-full px-4 py-2.5 text-xs font-medium text-white shadow-lg",
+                "pointer-events-auto flex max-w-md items-center gap-2.5 rounded-full px-4 py-2 text-xs font-medium text-white shadow-lg",
                 t.tone === "error"
                   ? "bg-[#B84545]"
                   : t.tone === "success"
@@ -186,7 +255,27 @@ export function ToastHost({ children }: { children: ReactNode }) {
                   : "bg-[#101010]"
               )}
             >
-              {t.message}
+              <span className="truncate">{t.message}</span>
+              {t.action && (
+                <button
+                  type="button"
+                  disabled={pendingId === t.id}
+                  onClick={() => void handleAction(t)}
+                  className="inline-flex min-h-[32px] shrink-0 items-center rounded-full bg-[#67F542] px-3 text-[11px] font-semibold text-[#101010] transition-opacity hover:opacity-90 disabled:opacity-60"
+                >
+                  {pendingId === t.id ? "Undoing..." : t.action.label}
+                </button>
+              )}
+              {t.action && (
+                <button
+                  type="button"
+                  onClick={() => dismissToast(t.id)}
+                  aria-label="Dismiss notification"
+                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-white/70 hover:bg-white/10 hover:text-white"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
             </div>
           ))}
         </div>

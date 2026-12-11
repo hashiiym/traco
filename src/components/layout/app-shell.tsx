@@ -7,6 +7,7 @@ import {
   BarChart3,
   FileUp,
   Home,
+  PiggyBank,
   Settings,
   Users,
   Wallet,
@@ -75,6 +76,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             >
               <FileUp className="h-[18px] w-[18px] shrink-0" />
               <span>Import PDF</span>
+            </Link>
+            <Link
+              href="/savings"
+              className={cn(
+                "flex min-h-[44px] items-center gap-3 rounded-full px-4 text-sm font-medium transition-colors duration-150",
+                isActive("/savings")
+                  ? "bg-[#202123] text-white"
+                  : "text-[#737373] hover:bg-[#EDEDED] hover:text-[#171717]"
+              )}
+            >
+              <PiggyBank className="h-[18px] w-[18px] shrink-0" />
+              <span>Savings</span>
             </Link>
             <Link
               href="/budgets"

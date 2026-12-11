@@ -21,6 +21,7 @@ import type {
   CategoryRecord,
   ContactSummary,
   PaymentMethod,
+  TransactionRecord,
   TransactionType,
   WalletWithBalance,
 } from "@/types/domain";
@@ -170,24 +171,27 @@ function NewTransactionContent() {
         throw new Error("Select or create a person");
       }
 
-      await apiFetch("/api/transactions", {
-        method: "POST",
-        body: JSON.stringify({
-          operation_id: opId,
-          type,
-          amount_paise: amountPaise,
-          source_wallet_id: needsSourceWallet ? effectiveSourceWalletId : "",
-          destination_wallet_id: needsDestWallet ? effectiveDestWalletId : "",
-          category_id: needsCategory ? effectiveCategoryId : "",
-          contact_id: needsPerson ? resolvedContactId : "",
-          debt_id: "",
-          payment_method: paymentMethod,
-          merchant: merchant.trim(),
-          note: note.trim(),
-          occurred_at: istDatetimeLocalToUtcIso(occurredAtLocal),
-          due_at: dueAt,
-        }),
-      });
+      const created = await apiFetch<{ transaction: TransactionRecord }>(
+        "/api/transactions",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            operation_id: opId,
+            type,
+            amount_paise: amountPaise,
+            source_wallet_id: needsSourceWallet ? effectiveSourceWalletId : "",
+            destination_wallet_id: needsDestWallet ? effectiveDestWalletId : "",
+            category_id: needsCategory ? effectiveCategoryId : "",
+            contact_id: needsPerson ? resolvedContactId : "",
+            debt_id: "",
+            payment_method: paymentMethod,
+            merchant: merchant.trim(),
+            note: note.trim(),
+            occurred_at: istDatetimeLocalToUtcIso(occurredAtLocal),
+            due_at: dueAt,
+          }),
+        }
+      );
 
       if (needsSourceWallet && effectiveSourceWalletId) {
         saveLocalPref(LAST_WALLET_KEY, effectiveSourceWalletId);
@@ -196,7 +200,30 @@ function NewTransactionContent() {
       }
       saveLocalPref(LAST_METHOD_KEY, paymentMethod);
 
-      showToast("Transaction recorded", "success");
+      const createdTxId = created.transaction.transaction_id;
+      showToast("Transaction recorded", {
+        tone: "success",
+        durationMs: 10_000,
+        action: {
+          label: "Undo",
+          onClick: async () => {
+            try {
+              await apiFetch(
+                `/api/transactions/${createdTxId}?operation_id=${newOperationId()}`,
+                { method: "DELETE" }
+              );
+              await queryClient.invalidateQueries();
+              router.refresh();
+              showToast("Transaction undone", "success");
+            } catch (err) {
+              showToast(
+                err instanceof Error ? err.message : "Could not undo transaction",
+                "error"
+              );
+            }
+          },
+        },
+      });
       await queryClient.invalidateQueries();
       router.push("/dashboard");
       router.refresh();

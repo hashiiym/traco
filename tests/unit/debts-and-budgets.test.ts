@@ -29,6 +29,9 @@ function emptySnapshot(): DatabaseSnapshot {
     reconciliations: [],
     auditLogs: [],
     settings: [],
+    savingsTargets: [],
+    savingsGoals: [],
+    goalAllocations: [],
   };
 }
 

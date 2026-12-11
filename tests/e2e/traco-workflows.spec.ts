@@ -89,6 +89,7 @@ test.describe("TRACO end-to-end financial workflows", () => {
   test("login, onboarding, cash & GPay expense, transfer, lending + partial settlement, mobile responsiveness, and CSV export", async ({
     page,
   }) => {
+    test.setTimeout(90_000);
     const uniqueEmail = "e2e@traco.local";
     await page.goto("/login", { waitUntil: "networkidle" });
 
@@ -144,9 +145,54 @@ test.describe("TRACO end-to-end financial workflows", () => {
     await page.getByRole("button", { name: "Confirm settlement" }).click();
     await expect(page.getByText("₹250").first()).toBeVisible(); // 400 - 150 = 250 outstanding
 
-    // 5. Mobile viewport layout & filter bottom-sheet verification
+    // 4b. Test 10s Undo toast after adding a ₹50 expense (2,650 -> 2,600), then undo immediately
+    await page.goto("/transactions/new?type=expense", { waitUntil: "networkidle" });
+    await page.getByLabel(/Amount/i).fill("50");
+    await page.getByLabel("Source wallet").selectOption({ label: "Cash in hand" });
+    await page.getByLabel(/Merchant/i).fill("Accidental Tea");
+    await page.getByRole("button", { name: "Confirm transaction" }).click();
+    await page.waitForURL("**/dashboard");
+    await expect(page.getByText("₹2,600").first()).toBeVisible();
+    await page.getByRole("button", { name: "Undo", exact: true }).click();
+    await expect(page.getByText("Transaction undone")).toBeVisible();
+    await expect(page.getByText("₹2,650").first()).toBeVisible();
+
+    // 4c. Test Savings workflow: setup savings wallet, set target, create goal, deposit ₹300, check dashboard & budgets
+    await page.goto("/savings", { waitUntil: "networkidle" });
+    await page.getByRole("button", { name: "Create or link savings wallet" }).click();
+    await page.getByRole("button", { name: "Create savings wallet" }).click();
+    await expect(page.getByText("Reserved savings balance")).toBeVisible();
+
+    await page.getByRole("button", { name: "Set target" }).click();
+    await page.getByPlaceholder("e.g. 2000").fill("1000");
+    await page.getByRole("button", { name: "Save target" }).click();
+    await expect(page.getByText("₹1,000").first()).toBeVisible();
+
+    await page.getByRole("button", { name: "New goal" }).click();
+    await page.getByRole("button", { name: "Emergency fund" }).click();
+    await page.getByPlaceholder("15000").fill("5000");
+    await page.getByRole("button", { name: "Create goal" }).click();
+    await expect(page.getByRole("dialog", { name: "New savings goal" })).toBeHidden();
+    await expect(page.getByText("Emergency fund", { exact: true })).toBeVisible();
+
+    await page.getByRole("button", { name: "Add savings" }).click();
+    await page.getByPlaceholder("0.00").fill("300");
+    await page.getByLabel("Allocate to goal (optional)").selectOption({
+      label: "Emergency fund (₹0 / ₹5,000)",
+    });
+    await page.getByRole("button", { name: "Save deposit" }).click();
+    await expect(page.getByRole("dialog", { name: "Add savings" })).toBeHidden();
+    await expect(page.getByText("₹300").first()).toBeVisible();
+    await expect(page.getByText("₹2,650").first()).toBeVisible();
+
+    // Verify mobile month label renders cleanly without clipping
     await page.setViewportSize({ width: 320, height: 568 });
-    for (const route of ["/dashboard", "/transactions", "/people", "/wallets", "/insights"]) {
+    await page.goto("/dashboard", { waitUntil: "networkidle" });
+    await expect(page.getByText(/\w+ \d{4}/).first()).toBeVisible();
+
+    // 5. Mobile viewport layout, full month label visibility & filter bottom-sheet verification
+    await page.setViewportSize({ width: 320, height: 568 });
+    for (const route of ["/dashboard", "/savings", "/budgets", "/transactions", "/people", "/wallets", "/insights"]) {
       await page.goto(route, { waitUntil: "networkidle" });
       const overflow = await page.evaluate(
         () => document.documentElement.scrollWidth > document.documentElement.clientWidth
@@ -158,7 +204,9 @@ test.describe("TRACO end-to-end financial workflows", () => {
     await page.goto("/transactions", { waitUntil: "networkidle" });
     await page.getByRole("button", { name: /Filters/i }).click();
     await expect(page.getByRole("dialog", { name: "Filter activity" })).toBeVisible();
+    await page.getByText("Show undone & reversed entries").click();
     await page.getByRole("button", { name: "Show results" }).click();
+    await expect(page.getByText("Accidental Tea").first()).toBeVisible();
 
     // 6. Verify CSV export works and contains our records
     const exportRes = await page.request.get("/api/export");

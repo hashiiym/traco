@@ -4,6 +4,7 @@ import {
   computeSafeToSpendEstimatePaise,
 } from "@/domain/budgets/engine";
 import { computeTotalDebtPosition } from "@/domain/debts/engine";
+import { computeSavingsOverview } from "@/domain/savings/engine";
 import {
   computePeriodSummary,
   computeWalletsWithBalances,
@@ -54,8 +55,13 @@ export async function GET(req: NextRequest) {
       monthKey
     );
 
+    const savingsOverview = computeSavingsOverview(snapshot, user.user_id, monthKey);
+    const safeToSpendBalancePaise = savingsOverview.exclude_savings_from_safe_to_spend
+      ? savingsOverview.balances.spendable_outside_savings_paise
+      : availableBalancePaise;
+
     const safeToSpend = computeSafeToSpendEstimatePaise({
-      availableBalancePaise,
+      availableBalancePaise: safeToSpendBalancePaise,
       overallBudgetRemainingPaise: budgetOverview.overall?.remaining_paise ?? null,
     });
 
@@ -74,12 +80,28 @@ export async function GET(req: NextRequest) {
         available_balance_paise: availableBalancePaise,
         cash_balance_paise: cashBalancePaise,
         bank_balance_paise: bankBalancePaise,
+        reserved_savings_paise: savingsOverview.balances.total_savings_balance_paise,
+        spendable_outside_savings_paise:
+          savingsOverview.balances.spendable_outside_savings_paise,
         net_financial_position_paise: netFinancialPositionPaise,
       },
       debts,
       monthly_summary: monthlySummary,
       budget: budgetOverview.overall,
       safe_to_spend: safeToSpend,
+      savings: {
+        total_savings_balance_paise:
+          savingsOverview.balances.total_savings_balance_paise,
+        spendable_outside_savings_paise:
+          savingsOverview.balances.spendable_outside_savings_paise,
+        exclude_savings_from_safe_to_spend:
+          savingsOverview.exclude_savings_from_safe_to_spend,
+        target: savingsOverview.target,
+        savings_wallet_count: savingsOverview.savings_wallets.length,
+        active_goals_count: savingsOverview.goals.filter(
+          (g) => g.status === "active"
+        ).length,
+      },
       wallets,
       categories: userCategories,
       contacts,

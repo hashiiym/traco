@@ -22,6 +22,9 @@ const APPEND_KEY_TO_SHEET: Record<
   merchantRules: "MerchantRules",
   reconciliations: "Reconciliations",
   settings: "Settings",
+  savingsTargets: "SavingsTargets",
+  savingsGoals: "SavingsGoals",
+  goalAllocations: "GoalAllocations",
 };
 
 export class GoogleSheetsRepository implements TracoRepository {

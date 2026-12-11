@@ -134,6 +134,38 @@ export default function WalletsPage() {
         <p className="mt-1.5 text-3xl font-semibold tabular-nums">
           {formatPaiseToInr(totalBalance)}
         </p>
+        {(() => {
+          const reservedSavings = wallets
+            .filter((w) => w.type === "savings")
+            .reduce((sum, w) => sum + w.current_balance_paise, 0);
+          const outsideSavings = totalBalance - reservedSavings;
+          return (
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-white/10 pt-3.5 text-xs">
+              <div className="flex flex-wrap gap-4">
+                <div>
+                  <span className="text-white/60">Reserved savings</span>
+                  <p className="mt-0.5 font-semibold text-[#67F542] tabular-nums">
+                    {formatPaiseToInr(reservedSavings)}
+                  </p>
+                </div>
+                <div>
+                  <span className="text-white/60">Outside savings</span>
+                  <p className="mt-0.5 font-semibold text-white tabular-nums">
+                    {formatPaiseToInr(outsideSavings)}
+                  </p>
+                </div>
+              </div>
+              <Link
+                href="/savings"
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full bg-white/15 px-3.5 text-xs font-medium text-white hover:bg-white/25"
+              >
+                <PiggyBank className="h-3.5 w-3.5 text-[#67F542]" />
+                <span>Savings tracker</span>
+                <ChevronRight className="h-3.5 w-3.5" />
+              </Link>
+            </div>
+          );
+        })()}
       </Card>
 
       {isLoading ? (

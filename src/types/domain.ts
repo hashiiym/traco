@@ -200,6 +200,41 @@ export interface SettingRecord {
   updated_at: string;
 }
 
+export interface SavingsTargetRecord {
+  target_id: string;
+  user_id: string;
+  month: string; // "YYYY-MM" in Asia/Kolkata or "default"
+  target_paise: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export type SavingsGoalStatus = "active" | "completed" | "archived";
+
+export interface SavingsGoalRecord {
+  goal_id: string;
+  user_id: string;
+  linked_wallet_id: string;
+  name: string;
+  target_amount_paise: number;
+  target_date: string; // YYYY-MM-DD or ""
+  icon: string;
+  description: string;
+  status: SavingsGoalStatus;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface GoalAllocationRecord {
+  allocation_id: string;
+  user_id: string;
+  goal_id: string;
+  wallet_id: string;
+  transaction_id: string; // empty for manual wallet allocations, tx ID for deposit/withdraw/reversal
+  signed_amount_paise: number;
+  created_at: string;
+}
+
 export interface DatabaseSnapshot {
   users: UserRecord[];
   wallets: WalletRecord[];
@@ -215,6 +250,9 @@ export interface DatabaseSnapshot {
   reconciliations: ReconciliationRecord[];
   auditLogs: AuditLogRecord[];
   settings: SettingRecord[];
+  savingsTargets: SavingsTargetRecord[];
+  savingsGoals: SavingsGoalRecord[];
+  goalAllocations: GoalAllocationRecord[];
 }
 
 export interface WalletWithBalance extends WalletRecord {

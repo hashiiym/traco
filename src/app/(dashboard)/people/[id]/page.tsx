@@ -101,20 +101,49 @@ export default function PersonLedgerPage({
     setActionError(null);
     setSubmitting(true);
     try {
-      await apiFetch(`/api/debts/${settlingDebt.debt_id}/settle`, {
-        method: "POST",
-        body: JSON.stringify({
-          operation_id: newOperationId(),
-          amount_paise: parseInrToPaise(repayAmount),
-          wallet_id: repayWalletId,
-          payment_method: repayMethod,
-          occurred_at: istDatetimeLocalToUtcIso(repayDateLocal),
-          note: repayNote.trim(),
-        }),
-      });
+      const res = await apiFetch<{ transaction?: { transaction_id: string } }>(
+        `/api/debts/${settlingDebt.debt_id}/settle`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            operation_id: newOperationId(),
+            amount_paise: parseInrToPaise(repayAmount),
+            wallet_id: repayWalletId,
+            payment_method: repayMethod,
+            occurred_at: istDatetimeLocalToUtcIso(repayDateLocal),
+            note: repayNote.trim(),
+          }),
+        }
+      );
       setSettlingDebt(null);
       setRepayNote("");
-      showToast("Settlement recorded", "success");
+      const txId = res.transaction?.transaction_id;
+      if (txId) {
+        showToast("Settlement recorded", {
+          tone: "success",
+          durationMs: 10_000,
+          action: {
+            label: "Undo",
+            onClick: async () => {
+              try {
+                await apiFetch(
+                  `/api/transactions/${txId}?operation_id=${newOperationId()}`,
+                  { method: "DELETE" }
+                );
+                await queryClient.invalidateQueries();
+                showToast("Settlement undone", "success");
+              } catch (err) {
+                showToast(
+                  err instanceof Error ? err.message : "Could not undo settlement",
+                  "error"
+                );
+              }
+            },
+          },
+        });
+      } else {
+        showToast("Settlement recorded", "success");
+      }
       await queryClient.invalidateQueries();
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Settlement failed");

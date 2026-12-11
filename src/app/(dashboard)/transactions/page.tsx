@@ -61,6 +61,7 @@ export default function TransactionsPage() {
   const [source, setSource] = useState("");
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
+  const [includeVoided, setIncludeVoided] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
 
   const queryParams = new URLSearchParams();
@@ -71,9 +72,20 @@ export default function TransactionsPage() {
   if (source) queryParams.set("source", source);
   if (startDate) queryParams.set("start", getIstDayRangeUtc(startDate).startUtc);
   if (endDate) queryParams.set("end", getIstDayRangeUtc(endDate).endUtc);
+  if (includeVoided) queryParams.set("includeVoided", "true");
 
   const { data, isLoading } = useQuery({
-    queryKey: ["transactions", q, walletId, categoryId, type, source, startDate, endDate],
+    queryKey: [
+      "transactions",
+      q,
+      walletId,
+      categoryId,
+      type,
+      source,
+      startDate,
+      endDate,
+      includeVoided,
+    ],
     queryFn: () =>
       apiFetch<TransactionsResponse>(`/api/transactions?${queryParams.toString()}`),
   });
@@ -82,14 +94,9 @@ export default function TransactionsPage() {
   const categoryMap = new Map((data?.categories ?? []).map((c) => [c.category_id, c]));
   const contactMap = new Map((data?.contacts ?? []).map((c) => [c.contact_id, c.name]));
 
-  const activeFilterCount = [
-    walletId,
-    categoryId,
-    type,
-    source,
-    startDate,
-    endDate,
-  ].filter(Boolean).length;
+  const activeFilterCount =
+    [walletId, categoryId, type, source, startDate, endDate].filter(Boolean).length +
+    (includeVoided ? 1 : 0);
 
   function clearFilters() {
     setWalletId("");
@@ -98,6 +105,7 @@ export default function TransactionsPage() {
     setSource("");
     setStartDate("");
     setEndDate("");
+    setIncludeVoided(false);
   }
 
   // Group transactions by IST calendar date
@@ -260,12 +268,15 @@ export default function TransactionsPage() {
                     cat?.name || TRANSACTION_TYPE_LABELS[tx.type];
                   const credit = isCreditDirection(tx);
                   const debit = isDebitDirection(tx);
+                  const isReversedEntry = tx.status === "voided" || Boolean(tx.reversal_of);
 
                   return (
                     <Link
                       key={tx.transaction_id}
                       href={`/transactions/${tx.transaction_id}`}
-                      className="flex min-h-[64px] items-center justify-between gap-3 px-4 py-3.5 transition-colors active:bg-[#F5F5F5] hover:bg-[#FAFAFA]"
+                      className={`flex min-h-[64px] items-center justify-between gap-3 px-4 py-3.5 transition-colors active:bg-[#F5F5F5] hover:bg-[#FAFAFA] ${
+                        isReversedEntry ? "opacity-65" : ""
+                      }`}
                     >
                       <div className="flex min-w-0 items-center gap-3">
                         <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#EDEDED] text-[#171717]">
@@ -273,7 +284,11 @@ export default function TransactionsPage() {
                         </span>
                         <div className="min-w-0">
                           <div className="flex items-center gap-2">
-                            <span className="truncate text-sm font-medium text-[#171717]">
+                            <span
+                              className={`truncate text-sm font-medium text-[#171717] ${
+                                tx.status === "voided" ? "line-through" : ""
+                              }`}
+                            >
                               {title}
                             </span>
                             <StatusPill
@@ -281,6 +296,11 @@ export default function TransactionsPage() {
                             >
                               {tx.source === "pdf_import" ? "Imported" : "Manual"}
                             </StatusPill>
+                            {isReversedEntry && (
+                              <StatusPill tone="error">
+                                {tx.reversal_of ? "Reversal" : "Undone"}
+                              </StatusPill>
+                            )}
                           </div>
                           <p className="mt-0.5 truncate text-xs text-[#737373]">
                             {categoryLabel}
@@ -405,6 +425,21 @@ export default function TransactionsPage() {
               />
             </div>
           </div>
+
+          <label className="flex min-h-[44px] cursor-pointer items-center justify-between rounded-2xl border border-[#DDDDDD] px-3.5 py-2.5 text-sm">
+            <div>
+              <p className="font-medium text-[#171717]">Show undone &amp; reversed entries</p>
+              <p className="text-xs text-[#737373]">
+                Audit records remain stored even when reversed.
+              </p>
+            </div>
+            <input
+              type="checkbox"
+              checked={includeVoided}
+              onChange={(e) => setIncludeVoided(e.target.checked)}
+              className="h-5 w-5 accent-[#202123]"
+            />
+          </label>
         </div>
       </BottomSheet>
     </div>

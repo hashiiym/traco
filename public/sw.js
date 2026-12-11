@@ -1,4 +1,4 @@
-const CACHE_NAME = "traco-static-v5";
+const CACHE_NAME = "traco-static-v6";
 
 // Explicit allowlist of static, non-session public assets safe for precaching.
 // Never precache session-dependent HTML (including "/") or authentication routes.
@@ -44,6 +44,7 @@ const PROTECTED_OR_AUTH_PREFIXES = [
   "/people",
   "/import",
   "/insights",
+  "/savings",
   "/budgets",
   "/settings",
 ];
