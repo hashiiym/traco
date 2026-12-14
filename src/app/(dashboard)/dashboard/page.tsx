@@ -7,6 +7,7 @@ import {
   ArrowDownLeft,
   ArrowLeftRight,
   ArrowUpRight,
+  Bookmark,
   ChevronRight,
   Eye,
   EyeOff,
@@ -87,6 +88,11 @@ interface DashboardResponse {
     target: MonthlySavingsProgress;
     savings_wallet_count: number;
     active_goals_count: number;
+  };
+  wishlist: {
+    planned_count: number;
+    ready_count: number;
+    total_estimated_planned_paise: number;
   };
   wallets: WalletWithBalance[];
   categories: CategoryRecord[];
@@ -720,6 +726,36 @@ export default function DashboardPage() {
             </div>
           </div>
         )}
+
+        <Link
+          href="/wishlist"
+          className="flex min-h-[44px] items-center justify-between gap-3 rounded-2xl border border-[#EDEDED] bg-[#FAFAFA] px-3.5 py-2.5 transition-colors hover:bg-[#F3F3F3]"
+        >
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white text-[#171717] border border-[#DDDDDD]">
+              <Bookmark className="h-4 w-4" />
+            </span>
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-[#171717]">
+                Planned wishlist
+              </p>
+              <p className="truncate text-[11px] text-[#737373] tabular-nums">
+                {data.wishlist.planned_count > 0
+                  ? `${data.wishlist.planned_count} planned (${
+                      data.wishlist.ready_count
+                    } ready) • ${formatPaiseToInr(
+                      data.wishlist.total_estimated_planned_paise,
+                      { mask: hideBalances }
+                    )}`
+                  : "Track future purchases & goal readiness"}
+              </p>
+            </div>
+          </div>
+          <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-[#171717]">
+            <span>Wishlist</span>
+            <ChevronRight className="h-3.5 w-3.5 text-[#737373]" />
+          </span>
+        </Link>
       </Card>
 
       {/* 8. Recent Transactions */}

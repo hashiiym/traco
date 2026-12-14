@@ -25,6 +25,7 @@ const APPEND_KEY_TO_SHEET: Record<
   savingsTargets: "SavingsTargets",
   savingsGoals: "SavingsGoals",
   goalAllocations: "GoalAllocations",
+  wishlist: "Wishlist",
 };
 
 export class GoogleSheetsRepository implements TracoRepository {

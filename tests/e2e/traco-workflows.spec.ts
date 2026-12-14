@@ -13,8 +13,11 @@ test.describe("TRACO end-to-end financial workflows", () => {
     request,
     page,
   }) => {
-    const res = await request.get("/api/dashboard");
-    expect(res.status()).toBe(401);
+    // Unauthenticated API protection checks
+    for (const protectedPath of ["/api/dashboard", "/api/wishlist", "/api/export"]) {
+      const apiRes = await request.get(protectedPath);
+      expect(apiRes.status(), `Expected 401 on ${protectedPath}`).toBe(401);
+    }
 
     const healthRes = await request.get("/api/health/auth");
     expect(healthRes.status()).toBe(200);
@@ -89,7 +92,7 @@ test.describe("TRACO end-to-end financial workflows", () => {
   test("login, onboarding, cash & GPay expense, transfer, lending + partial settlement, mobile responsiveness, and CSV export", async ({
     page,
   }) => {
-    test.setTimeout(90_000);
+    test.setTimeout(120_000);
     const uniqueEmail = "e2e@traco.local";
     await page.goto("/login", { waitUntil: "networkidle" });
 
@@ -190,9 +193,28 @@ test.describe("TRACO end-to-end financial workflows", () => {
     await page.goto("/dashboard", { waitUntil: "networkidle" });
     await expect(page.getByText(/\w+ \d{4}/).first()).toBeVisible();
 
+    // 4d. Test Wishlist workflow: create planned item, verify balance untouched, mark purchased with new expense
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/wishlist", { waitUntil: "networkidle" });
+    await page.getByRole("button", { name: "Add item" }).click();
+    await page.getByPlaceholder("e.g. Sony WH-1000XM5 Headphones").fill("Study Lamp");
+    await page.getByPlaceholder("24999").fill("800");
+    await page.getByRole("button", { name: "Add to wishlist" }).click();
+    await expect(page.getByRole("dialog", { name: "Add wishlist item" })).toBeHidden();
+    await expect(page.getByText("Study Lamp")).toBeVisible();
+
+    await page.getByRole("button", { name: "Mark purchased" }).first().click();
+    await page.getByLabel("Source wallet").selectOption({
+      label: "Primary Bank (₹1,600)",
+    });
+    await page.getByRole("button", { name: "Record expense & complete" }).click();
+    await expect(page.getByRole("dialog", { name: "Mark as purchased" })).toBeHidden();
+    await page.getByRole("button", { name: /Purchased \(/i }).click();
+    await expect(page.getByText("Study Lamp")).toBeVisible();
+
     // 5. Mobile viewport layout, full month label visibility & filter bottom-sheet verification
     await page.setViewportSize({ width: 320, height: 568 });
-    for (const route of ["/dashboard", "/savings", "/budgets", "/transactions", "/people", "/wallets", "/insights"]) {
+    for (const route of ["/dashboard", "/savings", "/wishlist", "/budgets", "/transactions", "/people", "/wallets", "/insights"]) {
       await page.goto(route, { waitUntil: "networkidle" });
       const overflow = await page.evaluate(
         () => document.documentElement.scrollWidth > document.documentElement.clientWidth
@@ -207,6 +229,23 @@ test.describe("TRACO end-to-end financial workflows", () => {
     await page.getByText("Show undone & reversed entries").click();
     await page.getByRole("button", { name: "Show results" }).click();
     await expect(page.getByText("Accidental Tea").first()).toBeVisible();
+
+    // Open Export Statement sheet and download filtered CSV & PDF
+    await page.getByRole("button", { name: "Export statement" }).click();
+    await expect(page.getByRole("dialog", { name: "Export statement" })).toBeVisible();
+    const [csvDownload] = await Promise.all([
+      page.waitForEvent("download"),
+      page.getByRole("button", { name: "Download CSV" }).click(),
+    ]);
+    expect(csvDownload.suggestedFilename()).toContain(".csv");
+
+    await page.getByRole("button", { name: "Export statement" }).click();
+    await page.getByRole("button", { name: /PDF Statement/i }).click();
+    const [pdfDownload] = await Promise.all([
+      page.waitForEvent("download"),
+      page.getByRole("button", { name: "Download PDF" }).click(),
+    ]);
+    expect(pdfDownload.suggestedFilename()).toContain(".pdf");
 
     // 6. Verify CSV export works and contains our records
     const exportRes = await page.request.get("/api/export");

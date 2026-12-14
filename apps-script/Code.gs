@@ -12,7 +12,7 @@
  */
 
 var MAX_SKEW_SECONDS = 300; // 5 minutes replay protection window
-var GATEWAY_SCHEMA_VERSION = "1.1.0";
+var GATEWAY_SCHEMA_VERSION = "1.2.0";
 var REQUIRED_SHEETS = [
   "Users",
   "Wallets",
@@ -33,6 +33,9 @@ var OPTIONAL_V1_1_SHEETS = [
   "SavingsTargets",
   "SavingsGoals",
   "GoalAllocations"
+];
+var OPTIONAL_V1_2_SHEETS = [
+  "Wishlist"
 ];
 
 /**
@@ -207,11 +210,22 @@ function handlePingCheck(sheetId) {
     });
   }
   var missingOptional = [];
+  var v11Ready = true;
   for (var j = 0; j < OPTIONAL_V1_1_SHEETS.length; j++) {
     if (pingSs.getSheetByName(OPTIONAL_V1_1_SHEETS[j])) {
       verified++;
     } else {
+      v11Ready = false;
       missingOptional.push(OPTIONAL_V1_1_SHEETS[j]);
+    }
+  }
+  var v12Ready = true;
+  for (var k = 0; k < OPTIONAL_V1_2_SHEETS.length; k++) {
+    if (pingSs.getSheetByName(OPTIONAL_V1_2_SHEETS[k])) {
+      verified++;
+    } else {
+      v12Ready = false;
+      missingOptional.push(OPTIONAL_V1_2_SHEETS[k]);
     }
   }
   var sheetsServiceEnabled =
@@ -223,7 +237,8 @@ function handlePingCheck(sheetId) {
     status: "pong",
     schema_version: GATEWAY_SCHEMA_VERSION,
     sheets_verified: verified,
-    v1_1_savings_sheets_ready: missingOptional.length === 0,
+    v1_1_savings_sheets_ready: v11Ready,
+    v1_2_wishlist_sheet_ready: v12Ready,
     missing_optional_sheets: missingOptional,
     sheets_service_enabled: sheetsServiceEnabled
   });

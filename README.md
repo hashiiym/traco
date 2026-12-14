@@ -49,9 +49,11 @@ The design uses a soft gray canvas, white rounded surfaces, a graphite balance c
 | **People** | Contact-based receivables, payables, and partial or full settlements. |
 | **Insights** | Income versus expenses, spending trends, category distribution and balance breakdowns. |
 | **Wallets** | Separate balances, opening balances, transfers and reconciliation. |
+| **Savings** | Monthly savings targets, savings wallets, goal allocations and history. |
+| **Wishlist** | Planned purchases linked to savings goals, estimated vs actual cost and one-tap purchase conversion. |
 | **Import PDF** | Select, extract, review and confirm a Google Pay statement; review import history and reversals. |
 | **Budgets** | Overall and category-level limits, progress and remaining budget. |
-| **Settings** | Account controls, sign-out, export and database connectivity checks. |
+| **Settings** | Account controls, sign-out and database connectivity checks. |
 
 <details>
 <summary><strong>Design tokens</strong></summary>
@@ -77,8 +79,10 @@ The design uses a soft gray canvas, white rounded surfaces, a graphite balance c
 - Set opening balances and cutoff dates, reconcile observed balances, and review transaction details.
 - Track lending, borrowing and repayments by contact, without counting debt movements as ordinary income or spending.
 - Calculate available money and net financial position separately using ledger entries.
-- Create monthly overall and category budgets, inspect spending trends, and export data to CSV.
-- See an estimated daily safe-to-spend amount, not a guarantee of actual affordability.
+- Create monthly overall and category budgets, inspect spending trends, and filter/undo reversed transactions with a 10-second Undo prompt.
+- Plan savings goals, track monthly savings targets, manage upcoming wishlist items without touching balances, and record or link expenses upon purchase.
+- Export date-range and Activity-filtered financial statements in Excel/Sheets-safe **CSV** or formatted monochrome **PDF** (with `₹` formatting, domain summaries, category breakdown and repeating table headers).
+- See an estimated daily safe-to-spend amount (with an option to exclude reserved savings), not a guarantee of actual affordability.
 
 ### Google Pay PDF import
 
@@ -216,7 +220,7 @@ Only the `NEXT_PUBLIC_` variables are intended for browser exposure. Keep privat
 1. Enable Google Sheets API in Google Cloud and create a service account.
 2. Create a private spreadsheet named `TRACO_DATABASE`.
 3. Share it with the service account as Editor for schema setup; keep general access Restricted.
-4. Set the Sheets variables in `.env.local`, then run:
+4. Set the Sheets variables in `.env.local`, then run (idempotently creates all **18** versioned V1.2 sheets including `SavingsTargets`, `SavingsGoals`, `GoalAllocations`, and `Wishlist` while preserving existing rows):
 
 ```bash
 npm run db:setup

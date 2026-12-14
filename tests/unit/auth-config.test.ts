@@ -340,6 +340,7 @@ describe("Clerk authentication, authorization & identity migration", () => {
         savingsTargets: [],
         savingsGoals: [],
         goalAllocations: [],
+        wishlist: [],
       }),
       commitMutation: async () => {
         throw new Error("Apps Script write gateway rejected: timeout");
@@ -389,6 +390,7 @@ describe("Clerk authentication, authorization & identity migration", () => {
         savingsTargets: [],
         savingsGoals: [],
         goalAllocations: [],
+        wishlist: [],
       }),
       commitMutation: async () => ({ status: "committed" }),
     };

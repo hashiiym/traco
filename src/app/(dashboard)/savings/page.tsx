@@ -6,6 +6,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowDownLeft,
   ArrowUpRight,
+  Bookmark,
   CheckCircle2,
   Cpu,
   Laptop,
@@ -161,11 +162,20 @@ export default function SavingsPage() {
             Ledger-backed savings, monthly targets, and explicit goals.
           </p>
         </div>
-        <MonthPicker
-          ariaLabel="Savings month"
-          value={month}
-          onChange={setMonth}
-        />
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href="/wishlist"
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-[#DDDDDD] bg-white px-4 text-xs font-medium text-[#171717] hover:bg-[#F7F7F7]"
+          >
+            <Bookmark className="h-4 w-4" />
+            <span>Wishlist</span>
+          </Link>
+          <MonthPicker
+            ariaLabel="Savings month"
+            value={month}
+            onChange={setMonth}
+          />
+        </div>
       </header>
 
       {data.savings_wallets.length === 0 ? (

@@ -15,6 +15,10 @@ import {
   isSavingsWallet,
   type SavingsOverview,
 } from "@/domain/savings/engine";
+import {
+  computeWishlistOverview,
+  type WishlistOverview,
+} from "@/domain/wishlist/engine";
 import { normalizeMerchantKey } from "@/lib/security/sanitize";
 import { getIstMonthKey, nowUtcIso } from "@/lib/utils/dates";
 import type {
@@ -39,6 +43,8 @@ import type {
   UserRecord,
   WalletRecord,
   WalletType,
+  WishlistItemRecord,
+  WishlistPriority,
 } from "@/types/domain";
 import type { RepositoryMutation, TracoRepository } from "./types";
 
@@ -875,6 +881,28 @@ export class TracoService {
       );
     }
 
+    // Revert any purchased wishlist item linked to this transaction back to planned
+    for (const wish of snapshot.wishlist) {
+      if (
+        wish.user_id === userId &&
+        wish.status === "purchased" &&
+        wish.linked_transaction_id === tx.transaction_id
+      ) {
+        updates.push({
+          sheet: "Wishlist",
+          idColumn: "wishlist_id",
+          idValue: wish.wishlist_id,
+          updates: {
+            status: "planned",
+            actual_purchase_paise: 0,
+            purchased_at: "",
+            linked_transaction_id: "",
+            updated_at: now,
+          },
+        });
+      }
+    }
+
     await this.repo.commitMutation({
       operation_id: operationId,
       user_id: userId,
@@ -1027,20 +1055,58 @@ export class TracoService {
       );
     }
 
+    const mutationUpdates: RepositoryMutation["updates"] = [
+      {
+        sheet: "Transactions",
+        idColumn: "transaction_id",
+        idValue: orig.transaction_id,
+        updates: { status: "voided" },
+      },
+    ];
+
+    // Sync or revert any purchased wishlist item linked to the corrected transaction
+    for (const wish of snapshot.wishlist) {
+      if (
+        wish.user_id === userId &&
+        wish.status === "purchased" &&
+        wish.linked_transaction_id === orig.transaction_id
+      ) {
+        if (nextType === "expense") {
+          mutationUpdates.push({
+            sheet: "Wishlist",
+            idColumn: "wishlist_id",
+            idValue: wish.wishlist_id,
+            updates: {
+              actual_purchase_paise: nextAmount,
+              purchased_at: nextOccurredAt,
+              linked_transaction_id: replacementId,
+              updated_at: now,
+            },
+          });
+        } else {
+          mutationUpdates.push({
+            sheet: "Wishlist",
+            idColumn: "wishlist_id",
+            idValue: wish.wishlist_id,
+            updates: {
+              status: "planned",
+              actual_purchase_paise: 0,
+              purchased_at: "",
+              linked_transaction_id: "",
+              updated_at: now,
+            },
+          });
+        }
+      }
+    }
+
     await this.repo.commitMutation({
       operation_id: input.operation_id,
       user_id: userId,
       action: "correct_transaction",
       resource_type: "Transaction",
       resource_id: replacementId,
-      updates: [
-        {
-          sheet: "Transactions",
-          idColumn: "transaction_id",
-          idValue: orig.transaction_id,
-          updates: { status: "voided" },
-        },
-      ],
+      updates: mutationUpdates,
       appends: {
         transactions: [reversalTx, replacementTx],
         ledgerEntries: [...reversalEntries, ...replacementEntries],
@@ -1514,6 +1580,29 @@ export class TracoService {
         idValue: linked.transaction_id,
         updates: { import_batch_id: "" },
       });
+    }
+
+    // Revert any purchased wishlist item linked to a transaction in the reversed batch
+    const reversedTxIds = new Set(toReverse.map((t) => t.transaction_id));
+    for (const wish of snapshot.wishlist) {
+      if (
+        wish.user_id === userId &&
+        wish.status === "purchased" &&
+        reversedTxIds.has(wish.linked_transaction_id)
+      ) {
+        updates.push({
+          sheet: "Wishlist",
+          idColumn: "wishlist_id",
+          idValue: wish.wishlist_id,
+          updates: {
+            status: "planned",
+            actual_purchase_paise: 0,
+            purchased_at: "",
+            linked_transaction_id: "",
+            updated_at: now,
+          },
+        });
+      }
     }
 
     await this.repo.commitMutation({
@@ -2131,6 +2220,519 @@ export class TracoService {
         },
       ],
       ...(appends.goalAllocations ? { appends } : {}),
+    });
+  }
+
+  async getWishlistOverview(userId: string): Promise<WishlistOverview> {
+    const snapshot = await this.repo.getSnapshot();
+    return computeWishlistOverview(snapshot, userId);
+  }
+
+  private resolveWishlistGoalLink(params: {
+    snapshot: DatabaseSnapshot;
+    userId: string;
+    linkedGoalId?: string;
+    createGoalWalletId?: string;
+    excludeWishlistId?: string;
+    itemName: string;
+    estimatedPricePaise: number;
+    targetDate: string;
+    notes: string;
+    now: string;
+  }): { resolvedGoalId: string; newGoal?: SavingsGoalRecord } {
+    const {
+      snapshot,
+      userId,
+      linkedGoalId,
+      createGoalWalletId,
+      excludeWishlistId,
+      itemName,
+      estimatedPricePaise,
+      targetDate,
+      notes,
+      now,
+    } = params;
+
+    if (createGoalWalletId) {
+      const wallet = snapshot.wallets.find(
+        (w) =>
+          w.wallet_id === createGoalWalletId &&
+          w.user_id === userId &&
+          w.status === "active"
+      );
+      if (!wallet) throw new DomainNotFoundError("Selected savings wallet not found");
+      if (!isSavingsWallet(wallet)) {
+        throw new DomainValidationError(
+          "Wishlist savings goals must be linked to a savings wallet"
+        );
+      }
+      const newGoal: SavingsGoalRecord = {
+        goal_id: randomUUID(),
+        user_id: userId,
+        linked_wallet_id: wallet.wallet_id,
+        name: itemName.slice(0, 80),
+        target_amount_paise: estimatedPricePaise,
+        target_date: targetDate,
+        icon: "Target",
+        description: notes.slice(0, 240),
+        status: "active",
+        created_at: now,
+        updated_at: now,
+      };
+      return { resolvedGoalId: newGoal.goal_id, newGoal };
+    }
+
+    if (linkedGoalId) {
+      const goal = snapshot.savingsGoals.find(
+        (g) =>
+          g.goal_id === linkedGoalId &&
+          g.user_id === userId &&
+          g.status !== "archived"
+      );
+      if (!goal) throw new DomainNotFoundError("Selected savings goal not found");
+
+      const duplicate = snapshot.wishlist.find(
+        (w) =>
+          w.user_id === userId &&
+          w.wishlist_id !== excludeWishlistId &&
+          w.status === "planned" &&
+          w.linked_goal_id === linkedGoalId
+      );
+      if (duplicate) {
+        throw new DomainConflictError(
+          `That savings goal is already linked to planned item "${duplicate.item_name}". Each planned item needs a distinct goal allocation to prevent double-counting.`
+        );
+      }
+      return { resolvedGoalId: goal.goal_id };
+    }
+
+    return { resolvedGoalId: "" };
+  }
+
+  async createWishlistItem(
+    userId: string,
+    input: {
+      operation_id: string;
+      item_name: string;
+      category_id: string;
+      estimated_price_paise: number;
+      product_url: string;
+      product_image_url: string;
+      priority: WishlistPriority;
+      target_purchase_date: string;
+      linked_goal_id: string;
+      create_goal_wallet_id: string;
+      notes: string;
+    }
+  ): Promise<{ item: WishlistItemRecord; goal?: SavingsGoalRecord }> {
+    const snapshot = await this.repo.getSnapshot();
+    const now = nowUtcIso();
+
+    if (
+      input.category_id &&
+      !snapshot.categories.some(
+        (c) => c.user_id === userId && c.category_id === input.category_id
+      )
+    ) {
+      throw new DomainNotFoundError("Category not found");
+    }
+
+    const { resolvedGoalId, newGoal } = this.resolveWishlistGoalLink({
+      snapshot,
+      userId,
+      linkedGoalId: input.linked_goal_id,
+      createGoalWalletId: input.create_goal_wallet_id,
+      itemName: input.item_name,
+      estimatedPricePaise: input.estimated_price_paise,
+      targetDate: input.target_purchase_date,
+      notes: input.notes,
+      now,
+    });
+
+    const item: WishlistItemRecord = {
+      wishlist_id: randomUUID(),
+      user_id: userId,
+      item_name: input.item_name,
+      category_id: input.category_id,
+      estimated_price_paise: input.estimated_price_paise,
+      product_url: input.product_url,
+      product_image_url: input.product_image_url,
+      priority: input.priority,
+      target_purchase_date: input.target_purchase_date,
+      linked_goal_id: resolvedGoalId,
+      notes: input.notes,
+      status: "planned",
+      actual_purchase_paise: 0,
+      purchased_at: "",
+      linked_transaction_id: "",
+      created_at: now,
+      updated_at: now,
+    };
+
+    await this.repo.commitMutation({
+      operation_id: input.operation_id,
+      user_id: userId,
+      action: "create_wishlist_item",
+      resource_type: "Wishlist",
+      resource_id: item.wishlist_id,
+      appends: {
+        wishlist: [item],
+        ...(newGoal ? { savingsGoals: [newGoal] } : {}),
+      },
+    });
+
+    return { item, ...(newGoal ? { goal: newGoal } : {}) };
+  }
+
+  async updateWishlistItem(
+    userId: string,
+    wishlistId: string,
+    input: {
+      operation_id: string;
+      item_name?: string;
+      category_id?: string;
+      estimated_price_paise?: number;
+      product_url?: string;
+      product_image_url?: string;
+      priority?: WishlistPriority;
+      target_purchase_date?: string;
+      linked_goal_id?: string;
+      create_goal_wallet_id?: string;
+      notes?: string;
+      status?: "planned" | "cancelled";
+    }
+  ): Promise<void> {
+    const snapshot = await this.repo.getSnapshot();
+    const existing = snapshot.wishlist.find(
+      (w) =>
+        w.wishlist_id === wishlistId &&
+        w.user_id === userId &&
+        w.status !== "removed"
+    );
+    if (!existing) throw new DomainNotFoundError("Wishlist item not found");
+
+    if (existing.status === "purchased" && input.status === "planned") {
+      throw new DomainConflictError(
+        "Undo or unlink the purchase transaction to move this item back to planned"
+      );
+    }
+
+    if (
+      input.category_id &&
+      !snapshot.categories.some(
+        (c) => c.user_id === userId && c.category_id === input.category_id
+      )
+    ) {
+      throw new DomainNotFoundError("Category not found");
+    }
+
+    const now = nowUtcIso();
+    const updates: Record<string, string | number> = { updated_at: now };
+
+    if (input.item_name !== undefined) updates.item_name = input.item_name;
+    if (input.category_id !== undefined) updates.category_id = input.category_id;
+    if (input.estimated_price_paise !== undefined) {
+      updates.estimated_price_paise = input.estimated_price_paise;
+    }
+    if (input.product_url !== undefined) updates.product_url = input.product_url;
+    if (input.product_image_url !== undefined) {
+      updates.product_image_url = input.product_image_url;
+    }
+    if (input.priority !== undefined) updates.priority = input.priority;
+    if (input.target_purchase_date !== undefined) {
+      updates.target_purchase_date = input.target_purchase_date;
+    }
+    if (input.notes !== undefined) updates.notes = input.notes;
+    if (input.status !== undefined) updates.status = input.status;
+
+    let newGoal: SavingsGoalRecord | undefined;
+    if (input.create_goal_wallet_id || input.linked_goal_id !== undefined) {
+      const nextStatus = input.status ?? existing.status;
+      if (nextStatus === "planned") {
+        const res = this.resolveWishlistGoalLink({
+          snapshot,
+          userId,
+          linkedGoalId: input.linked_goal_id,
+          createGoalWalletId: input.create_goal_wallet_id,
+          excludeWishlistId: existing.wishlist_id,
+          itemName: input.item_name ?? existing.item_name,
+          estimatedPricePaise:
+            input.estimated_price_paise ?? existing.estimated_price_paise,
+          targetDate: input.target_purchase_date ?? existing.target_purchase_date,
+          notes: input.notes ?? existing.notes,
+          now,
+        });
+        updates.linked_goal_id = res.resolvedGoalId;
+        newGoal = res.newGoal;
+      } else {
+        updates.linked_goal_id = input.linked_goal_id ?? "";
+      }
+    }
+
+    await this.repo.commitMutation({
+      operation_id: input.operation_id,
+      user_id: userId,
+      action: "update_wishlist_item",
+      resource_type: "Wishlist",
+      resource_id: existing.wishlist_id,
+      updates: [
+        {
+          sheet: "Wishlist",
+          idColumn: "wishlist_id",
+          idValue: existing.wishlist_id,
+          updates,
+        },
+      ],
+      ...(newGoal ? { appends: { savingsGoals: [newGoal] } } : {}),
+    });
+  }
+
+  async markWishlistPurchased(
+    userId: string,
+    wishlistId: string,
+    input:
+      | {
+          operation_id: string;
+          mode: "new_expense";
+          amount_paise: number;
+          source_wallet_id: string;
+          category_id: string;
+          payment_method: PaymentMethod;
+          occurred_at: string;
+          merchant?: string;
+          note?: string;
+        }
+      | {
+          operation_id: string;
+          mode: "link_existing";
+          existing_transaction_id: string;
+        }
+  ): Promise<{ item: WishlistItemRecord; transaction: TransactionRecord }> {
+    const snapshot = await this.repo.getSnapshot();
+    const existing = snapshot.wishlist.find(
+      (w) =>
+        w.wishlist_id === wishlistId &&
+        w.user_id === userId &&
+        w.status !== "removed"
+    );
+    if (!existing) throw new DomainNotFoundError("Wishlist item not found");
+    if (existing.status === "purchased") {
+      throw new DomainConflictError(
+        "This wishlist item is already marked as purchased"
+      );
+    }
+    if (existing.status === "cancelled") {
+      throw new DomainConflictError(
+        "Restore the cancelled item to planned before marking it as purchased"
+      );
+    }
+
+    const now = nowUtcIso();
+
+    if (input.mode === "link_existing") {
+      const tx = snapshot.transactions.find(
+        (t) =>
+          t.transaction_id === input.existing_transaction_id &&
+          t.user_id === userId
+      );
+      if (!tx) throw new DomainNotFoundError("Selected expense transaction not found");
+      if (tx.type !== "expense") {
+        throw new DomainValidationError("Only expense transactions can be linked to wishlist purchases");
+      }
+      if (!isDisplayableTransaction(tx)) {
+        throw new DomainConflictError("Cannot link a voided or reversed transaction");
+      }
+      const alreadyLinked = snapshot.wishlist.find(
+        (w) =>
+          w.user_id === userId &&
+          w.status === "purchased" &&
+          w.linked_transaction_id === tx.transaction_id
+      );
+      if (alreadyLinked) {
+        throw new DomainConflictError(
+          `That expense is already linked to "${alreadyLinked.item_name}"`
+        );
+      }
+
+      const wishlistUpdates: Record<string, string | number> = {
+        status: "purchased",
+        actual_purchase_paise: tx.amount_paise,
+        purchased_at: tx.occurred_at,
+        linked_transaction_id: tx.transaction_id,
+        updated_at: now,
+      };
+
+      const commitRes = await this.repo.commitMutation({
+        operation_id: input.operation_id,
+        user_id: userId,
+        action: "mark_wishlist_purchased_link",
+        resource_type: "Wishlist",
+        resource_id: existing.wishlist_id,
+        updates: [
+          {
+            sheet: "Wishlist",
+            idColumn: "wishlist_id",
+            idValue: existing.wishlist_id,
+            updates: wishlistUpdates,
+          },
+        ],
+      });
+
+      return {
+        item: {
+          ...existing,
+          status: "purchased",
+          actual_purchase_paise: tx.amount_paise,
+          purchased_at: tx.occurred_at,
+          linked_transaction_id: tx.transaction_id,
+          updated_at: commitRes.status === "duplicate_operation" ? existing.updated_at : now,
+        },
+        transaction: tx,
+      };
+    }
+
+    // mode === "new_expense": record expense and mark item purchased atomically
+    const userWallets = snapshot.wallets.filter(
+      (w) => w.user_id === userId && w.status === "active"
+    );
+    const sourceWallet = userWallets.find(
+      (w) => w.wallet_id === input.source_wallet_id
+    );
+    if (!sourceWallet) throw new DomainNotFoundError("Source wallet not found");
+
+    const cat = snapshot.categories.find(
+      (c) => c.category_id === input.category_id && c.user_id === userId
+    );
+    if (!cat) throw new DomainNotFoundError("Category not found");
+
+    const txId = randomUUID();
+    const tx = buildNewTransactionRecord({
+      transactionId: txId,
+      userId,
+      operationId: input.operation_id,
+      type: "expense",
+      amountPaise: input.amount_paise,
+      sourceWalletId: sourceWallet.wallet_id,
+      categoryId: cat.category_id,
+      paymentMethod: input.payment_method,
+      merchant: input.merchant?.trim() || existing.item_name,
+      note: input.note?.trim() || `Wishlist purchase: ${existing.item_name}`,
+      occurredAt: input.occurred_at,
+      source: "manual",
+      createdAt: now,
+    });
+
+    const entries = buildLedgerEntriesForTransaction({
+      transactionId: txId,
+      userId,
+      type: "expense",
+      amountPaise: input.amount_paise,
+      sourceWalletId: sourceWallet.wallet_id,
+      destinationWalletId: "",
+      categoryId: cat.category_id,
+      debtId: "",
+      createdAt: now,
+      makeId: randomUUID,
+    });
+
+    const userTxs = snapshot.transactions.filter((t) => t.user_id === userId);
+    const userEntries = snapshot.ledgerEntries.filter((e) => e.user_id === userId);
+    try {
+      assertCashWalletNonNegative(userWallets, userTxs, userEntries, tx, entries);
+    } catch (err) {
+      throw new DomainValidationError(
+        err instanceof Error ? err.message : "Cash wallet cannot become negative"
+      );
+    }
+
+    const mutationUpdates: RepositoryMutation["updates"] = [
+      {
+        sheet: "Wishlist",
+        idColumn: "wishlist_id",
+        idValue: existing.wishlist_id,
+        updates: {
+          status: "purchased",
+          actual_purchase_paise: input.amount_paise,
+          purchased_at: input.occurred_at,
+          linked_transaction_id: txId,
+          updated_at: now,
+        },
+      },
+    ];
+
+    const commitRes = await this.repo.commitMutation({
+      operation_id: input.operation_id,
+      user_id: userId,
+      action: "mark_wishlist_purchased_expense",
+      resource_type: "Wishlist",
+      resource_id: existing.wishlist_id,
+      updates: mutationUpdates,
+      appends: {
+        transactions: [tx],
+        ledgerEntries: entries,
+      },
+    });
+
+    if (commitRes.status === "duplicate_operation") {
+      const fresh = await this.repo.getSnapshot();
+      const dupTx =
+        fresh.transactions.find((t) => t.operation_id === input.operation_id) ?? tx;
+      const dupWish =
+        fresh.wishlist.find((w) => w.wishlist_id === existing.wishlist_id) ?? existing;
+      return { item: dupWish, transaction: dupTx };
+    }
+
+    return {
+      item: {
+        ...existing,
+        status: "purchased",
+        actual_purchase_paise: input.amount_paise,
+        purchased_at: input.occurred_at,
+        linked_transaction_id: txId,
+        updated_at: now,
+      },
+      transaction: tx,
+    };
+  }
+
+  async removeWishlistItem(
+    userId: string,
+    wishlistId: string,
+    operationId: string
+  ): Promise<void> {
+    const snapshot = await this.repo.getSnapshot();
+    const existing = snapshot.wishlist.find(
+      (w) =>
+        w.wishlist_id === wishlistId &&
+        w.user_id === userId &&
+        w.status !== "removed"
+    );
+    if (!existing) throw new DomainNotFoundError("Wishlist item not found");
+
+    if (existing.status === "purchased") {
+      throw new DomainConflictError(
+        "Purchased wishlist items cannot be removed to preserve expense audit history"
+      );
+    }
+
+    await this.repo.commitMutation({
+      operation_id: operationId,
+      user_id: userId,
+      action: "remove_wishlist_item",
+      resource_type: "Wishlist",
+      resource_id: existing.wishlist_id,
+      updates: [
+        {
+          sheet: "Wishlist",
+          idColumn: "wishlist_id",
+          idValue: existing.wishlist_id,
+          updates: {
+            status: "removed",
+            linked_goal_id: "",
+            updated_at: nowUtcIso(),
+          },
+        },
+      ],
     });
   }
 }

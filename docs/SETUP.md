@@ -54,14 +54,14 @@ Copy `.env.example` to `.env.local` for local development and configure the prod
 
 ---
 
-## 4. Initialize & Validate the 17 Database Sheets (V1.1)
+## 4. Initialize & Validate the 18 Database Sheets (V1.2)
 
 ```bash
 npm run db:setup
 npm run db:validate
 ```
 
-Creates and validates all 14 core V1.0 sheets plus 3 V1.1 savings sheets (`Users`, `Wallets`, `Transactions`, `LedgerEntries`, `Contacts`, `Debts`, `Settlements`, `Categories`, `Budgets`, `ImportBatches`, `MerchantRules`, `Reconciliations`, `AuditLogs`, `Settings`, `SavingsTargets`, `SavingsGoals`, `GoalAllocations`). Running `npm run db:setup` on an existing V1.0 spreadsheet idempotently appends only the 3 new V1.1 sheets without altering existing records.
+Creates and validates all 14 core V1.0 sheets, 3 V1.1 savings sheets (`SavingsTargets`, `SavingsGoals`, `GoalAllocations`), and the V1.2 `Wishlist` sheet (`Users`, `Wallets`, `Transactions`, `LedgerEntries`, `Contacts`, `Debts`, `Settlements`, `Categories`, `Budgets`, `ImportBatches`, `MerchantRules`, `Reconciliations`, `AuditLogs`, `Settings`, `SavingsTargets`, `SavingsGoals`, `GoalAllocations`, `Wishlist`). Running `npm run db:setup` on an existing spreadsheet idempotently appends only missing feature tabs without altering existing records.
 
 ---
 

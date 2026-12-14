@@ -105,9 +105,11 @@ describe("Apps Script write gateway & non-mutating ping check", () => {
     expect(codeGs).toContain("LockService.getScriptLock()");
     expect(codeGs).toContain('status: "pong"');
     expect(codeGs).toContain("OPTIONAL_V1_1_SHEETS");
+    expect(codeGs).toContain("OPTIONAL_V1_2_SHEETS");
     expect(codeGs).toContain("SavingsTargets");
     expect(codeGs).toContain("SavingsGoals");
     expect(codeGs).toContain("GoalAllocations");
+    expect(codeGs).toContain("Wishlist");
     expect(codeGs).toContain("Sheets.Spreadsheets.Values.batchUpdate");
     expect(codeGs).toContain("ensureSheetCapacity");
 

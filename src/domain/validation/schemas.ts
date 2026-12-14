@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { sanitizeExternalHttpUrl } from "@/lib/security/sanitize";
 
 export const WalletTypeSchema = z.enum([
   "cash",
@@ -252,4 +253,92 @@ export const UpdateSavingsGoalSchema = z.object({
   description: z.string().trim().max(240).optional(),
   status: z.enum(["active", "completed", "archived"]).optional(),
   allocation_delta_paise: z.number().int().optional(),
+});
+
+export const WishlistPrioritySchema = z.enum(["high", "medium", "low"]);
+
+const SafeHttpUrlSchema = z
+  .string()
+  .trim()
+  .max(500)
+  .transform((val, ctx) => {
+    if (!val) return "";
+    try {
+      return sanitizeExternalHttpUrl(val);
+    } catch {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "URLs must start with http:// or https://",
+      });
+      return z.NEVER;
+    }
+  });
+
+export const CreateWishlistItemSchema = z.object({
+  operation_id: z.string().min(8).max(100),
+  item_name: z.string().trim().min(1, "Item name is required").max(120),
+  category_id: z.string().trim().max(80).optional().default(""),
+  estimated_price_paise: z
+    .number()
+    .int()
+    .positive("Estimated price must be greater than zero"),
+  product_url: SafeHttpUrlSchema.optional().default(""),
+  product_image_url: SafeHttpUrlSchema.optional().default(""),
+  priority: WishlistPrioritySchema.optional().default("medium"),
+  target_purchase_date: z
+    .string()
+    .regex(/^(\d{4}-\d{2}-\d{2})?$/, "Target date must be YYYY-MM-DD")
+    .optional()
+    .default(""),
+  linked_goal_id: z.string().trim().max(80).optional().default(""),
+  create_goal_wallet_id: z.string().trim().max(80).optional().default(""),
+  notes: z.string().trim().max(300).optional().default(""),
+});
+
+export const UpdateWishlistItemSchema = z.object({
+  operation_id: z.string().min(8).max(100),
+  item_name: z.string().trim().min(1, "Item name is required").max(120).optional(),
+  category_id: z.string().trim().max(80).optional(),
+  estimated_price_paise: z
+    .number()
+    .int()
+    .positive("Estimated price must be greater than zero")
+    .optional(),
+  product_url: SafeHttpUrlSchema.optional(),
+  product_image_url: SafeHttpUrlSchema.optional(),
+  priority: WishlistPrioritySchema.optional(),
+  target_purchase_date: z
+    .string()
+    .regex(/^(\d{4}-\d{2}-\d{2})?$/, "Target date must be YYYY-MM-DD")
+    .optional(),
+  linked_goal_id: z.string().trim().max(80).optional(),
+  create_goal_wallet_id: z.string().trim().max(80).optional(),
+  notes: z.string().trim().max(300).optional(),
+  status: z.enum(["planned", "cancelled"]).optional(),
+});
+
+export const MarkWishlistPurchasedSchema = z.discriminatedUnion("mode", [
+  z.object({
+    operation_id: z.string().min(8).max(100),
+    mode: z.literal("new_expense"),
+    amount_paise: z
+      .number()
+      .int()
+      .positive("Actual purchase price must be greater than zero"),
+    source_wallet_id: z.string().min(1, "Source wallet is required"),
+    category_id: z.string().min(1, "Category is required"),
+    payment_method: PaymentMethodSchema,
+    occurred_at: z.string().datetime({ offset: true }),
+    merchant: z.string().trim().max(120).optional().default(""),
+    note: z.string().trim().max(240).optional().default(""),
+  }),
+  z.object({
+    operation_id: z.string().min(8).max(100),
+    mode: z.literal("link_existing"),
+    existing_transaction_id: z.string().min(1, "Select an expense transaction to link"),
+  }),
+]);
+
+export const WishlistOperationSchema = z.object({
+  operation_id: z.string().min(8).max(100),
 });

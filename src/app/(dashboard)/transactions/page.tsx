@@ -16,6 +16,9 @@ import {
 } from "@/components/ui/primitives";
 import { BottomSheet } from "@/components/ui/mobile-overlays";
 import {
+  ExportStatementSheet,
+} from "@/components/transactions/export-statement-sheet";
+import {
   getTransactionIcon,
   isCreditDirection,
   isDebitDirection,
@@ -63,6 +66,7 @@ export default function TransactionsPage() {
   const [endDate, setEndDate] = useState("");
   const [includeVoided, setIncludeVoided] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
 
   const queryParams = new URLSearchParams();
   if (q.trim()) queryParams.set("q", q.trim());
@@ -140,14 +144,15 @@ export default function TransactionsPage() {
         </div>
 
         <div className="flex items-center gap-2">
-          <a
-            href="/api/export"
-            aria-label="Export CSV"
+          <button
+            type="button"
+            onClick={() => setExportOpen(true)}
+            aria-label="Export statement"
             className="inline-flex min-h-[44px] items-center gap-2 rounded-full border border-[#DDDDDD] bg-white px-4 text-xs font-medium text-[#171717] hover:bg-[#F7F7F7]"
           >
             <Download className="h-4 w-4" />
-            <span className="hidden sm:inline">Export CSV</span>
-          </a>
+            <span className="hidden sm:inline">Export</span>
+          </button>
           <Link
             href="/import"
             className="hidden min-h-[44px] items-center gap-2 rounded-full border border-[#DDDDDD] bg-white px-4 text-xs font-medium text-[#171717] hover:bg-[#F7F7F7] sm:inline-flex"
@@ -442,6 +447,26 @@ export default function TransactionsPage() {
           </label>
         </div>
       </BottomSheet>
+
+      {exportOpen && (
+        <ExportStatementSheet
+          open={exportOpen}
+          onClose={() => setExportOpen(false)}
+          activityFilters={{
+            q,
+            walletId,
+            categoryId,
+            type,
+            source,
+            startDate,
+            endDate,
+            includeVoided,
+          }}
+          wallets={data?.wallets ?? []}
+          categories={data?.categories ?? []}
+          contacts={data?.contacts ?? []}
+        />
+      )}
     </div>
   );
 }

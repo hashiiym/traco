@@ -5,6 +5,7 @@ import {
 } from "@/domain/budgets/engine";
 import { computeTotalDebtPosition } from "@/domain/debts/engine";
 import { computeSavingsOverview } from "@/domain/savings/engine";
+import { computeWishlistOverview } from "@/domain/wishlist/engine";
 import {
   computePeriodSummary,
   computeWalletsWithBalances,
@@ -56,6 +57,7 @@ export async function GET(req: NextRequest) {
     );
 
     const savingsOverview = computeSavingsOverview(snapshot, user.user_id, monthKey);
+    const wishlistOverview = computeWishlistOverview(snapshot, user.user_id);
     const safeToSpendBalancePaise = savingsOverview.exclude_savings_from_safe_to_spend
       ? savingsOverview.balances.spendable_outside_savings_paise
       : availableBalancePaise;
@@ -101,6 +103,12 @@ export async function GET(req: NextRequest) {
         active_goals_count: savingsOverview.goals.filter(
           (g) => g.status === "active"
         ).length,
+      },
+      wishlist: {
+        planned_count: wishlistOverview.summary.planned_count,
+        ready_count: wishlistOverview.summary.ready_count,
+        total_estimated_planned_paise:
+          wishlistOverview.summary.total_estimated_planned_paise,
       },
       wallets,
       categories: userCategories,

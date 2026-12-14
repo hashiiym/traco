@@ -17,6 +17,7 @@ import type {
   TransactionRecord,
   UserRecord,
   WalletRecord,
+  WishlistItemRecord,
 } from "@/types/domain";
 
 export interface RowUpdateInstruction {
@@ -49,6 +50,7 @@ export interface RepositoryMutation {
     savingsTargets: SavingsTargetRecord[];
     savingsGoals: SavingsGoalRecord[];
     goalAllocations: GoalAllocationRecord[];
+    wishlist: WishlistItemRecord[];
   }>;
   updates?: RowUpdateInstruction[];
 }

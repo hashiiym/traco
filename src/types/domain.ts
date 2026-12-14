@@ -235,6 +235,29 @@ export interface GoalAllocationRecord {
   created_at: string;
 }
 
+export type WishlistPriority = "high" | "medium" | "low";
+export type WishlistStatus = "planned" | "purchased" | "cancelled" | "removed";
+
+export interface WishlistItemRecord {
+  wishlist_id: string;
+  user_id: string;
+  item_name: string;
+  category_id: string;
+  estimated_price_paise: number;
+  product_url: string;
+  product_image_url: string;
+  priority: WishlistPriority;
+  target_purchase_date: string; // YYYY-MM-DD or ""
+  linked_goal_id: string;
+  notes: string;
+  status: WishlistStatus;
+  actual_purchase_paise: number;
+  purchased_at: string; // UTC ISO or ""
+  linked_transaction_id: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface DatabaseSnapshot {
   users: UserRecord[];
   wallets: WalletRecord[];
@@ -253,6 +276,7 @@ export interface DatabaseSnapshot {
   savingsTargets: SavingsTargetRecord[];
   savingsGoals: SavingsGoalRecord[];
   goalAllocations: GoalAllocationRecord[];
+  wishlist: WishlistItemRecord[];
 }
 
 export interface WalletWithBalance extends WalletRecord {

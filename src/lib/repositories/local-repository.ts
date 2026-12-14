@@ -23,6 +23,7 @@ const SHEET_TO_SNAPSHOT_KEY: Record<Exclude<SheetName, "AuditLogs">, keyof Datab
   SavingsTargets: "savingsTargets",
   SavingsGoals: "savingsGoals",
   GoalAllocations: "goalAllocations",
+  Wishlist: "wishlist",
 };
 
 function sanitizeRecordStrings<T extends object>(record: T): T {

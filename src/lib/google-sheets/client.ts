@@ -4,7 +4,9 @@ import {
   ALL_SHEET_NAMES,
   CORE_SHEET_NAMES,
   deserializeSheetRows,
+  OPTIONAL_SHEET_NAMES,
   OPTIONAL_V1_1_SHEET_NAMES,
+  OPTIONAL_V1_2_SHEET_NAMES,
   SCHEMA_VERSION,
   SHEET_HEADERS,
   validateSheetHeader,
@@ -131,10 +133,10 @@ export async function readFullSnapshotFromSheets(): Promise<DatabaseSnapshot> {
   let res = await fetchBatch(targetSheets);
 
   if (res.status === 400) {
-    // Fallback for V1.0 spreadsheets where optional V1.1 savings sheets have not been created yet
+    // Fallback for earlier spreadsheets where optional V1.1/V1.2 sheets have not been created yet
     const existingTitles = await fetchExistingSheetTitles(token, sheetId);
     targetSheets = ALL_SHEET_NAMES.filter(
-      (name) => !OPTIONAL_V1_1_SHEET_NAMES.has(name) || existingTitles.has(name)
+      (name) => !OPTIONAL_SHEET_NAMES.has(name) || existingTitles.has(name)
     );
     res = await fetchBatch(targetSheets);
   }
@@ -168,6 +170,7 @@ export async function readFullSnapshotFromSheets(): Promise<DatabaseSnapshot> {
     savingsTargets: deserializeSheetRows("SavingsTargets", byName.get("SavingsTargets")),
     savingsGoals: deserializeSheetRows("SavingsGoals", byName.get("SavingsGoals")),
     goalAllocations: deserializeSheetRows("GoalAllocations", byName.get("GoalAllocations")),
+    wishlist: deserializeSheetRows("Wishlist", byName.get("Wishlist")),
   };
 }
 
@@ -180,6 +183,7 @@ export async function verifyGoogleSheetsConnectivity(): Promise<{
   sheets_verified: number;
   schema_version: string;
   v1_1_savings_sheets_ready: boolean;
+  v1_2_wishlist_sheet_ready: boolean;
   missing_optional_sheets?: string[];
 }> {
   const { token, sheetId } = await getAccessToken();
@@ -205,11 +209,11 @@ export async function verifyGoogleSheetsConnectivity(): Promise<{
     const existingTitles = await fetchExistingSheetTitles(token, sheetId);
     targetSheets = CORE_SHEET_NAMES.concat(
       ALL_SHEET_NAMES.filter(
-        (n) => OPTIONAL_V1_1_SHEET_NAMES.has(n) && existingTitles.has(n)
+        (n) => OPTIONAL_SHEET_NAMES.has(n) && existingTitles.has(n)
       )
     );
     missingOptional = ALL_SHEET_NAMES.filter(
-      (n) => OPTIONAL_V1_1_SHEET_NAMES.has(n) && !existingTitles.has(n)
+      (n) => OPTIONAL_SHEET_NAMES.has(n) && !existingTitles.has(n)
     );
     res = await checkSheets(targetSheets);
   }
@@ -225,11 +229,19 @@ export async function verifyGoogleSheetsConnectivity(): Promise<{
     validateSheetHeader(name, ranges[idx]?.values?.[0]);
   });
 
+  const v11Ready = !missingOptional.some((n) =>
+    OPTIONAL_V1_1_SHEET_NAMES.has(n as SheetName)
+  );
+  const v12Ready = !missingOptional.some((n) =>
+    OPTIONAL_V1_2_SHEET_NAMES.has(n as SheetName)
+  );
+
   return {
     ok: true,
     sheets_verified: targetSheets.length,
     schema_version: SCHEMA_VERSION,
-    v1_1_savings_sheets_ready: missingOptional.length === 0,
+    v1_1_savings_sheets_ready: v11Ready,
+    v1_2_wishlist_sheet_ready: v12Ready,
     ...(missingOptional.length > 0 ? { missing_optional_sheets: missingOptional } : {}),
   };
 }

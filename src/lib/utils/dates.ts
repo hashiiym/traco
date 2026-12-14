@@ -217,3 +217,102 @@ export function getMonthsUntilTargetDate(
   const diff = targetIdx - fromIdx + 1;
   return Math.max(1, diff);
 }
+
+export function isValidIstDateKey(dateKey: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey);
+  if (!match) return false;
+  const year = Number.parseInt(match[1], 10);
+  const month = Number.parseInt(match[2], 10);
+  const day = Number.parseInt(match[3], 10);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const check = new Date(Date.UTC(year, month - 1, day));
+  return (
+    check.getUTCFullYear() === year &&
+    check.getUTCMonth() === month - 1 &&
+    check.getUTCDate() === day
+  );
+}
+
+export function shiftIstDateKey(dateKey: string, deltaDays: number): string {
+  if (!isValidIstDateKey(dateKey)) {
+    throw new Error(`Invalid date key "${dateKey}". Expected YYYY-MM-DD`);
+  }
+  const [y, m, d] = dateKey.split("-").map((n) => Number.parseInt(n, 10));
+  const shifted = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  const sy = shifted.getUTCFullYear();
+  const sm = String(shifted.getUTCMonth() + 1).padStart(2, "0");
+  const sd = String(shifted.getUTCDate()).padStart(2, "0");
+  return `${sy}-${sm}-${sd}`;
+}
+
+export type ExportDatePreset =
+  | "today"
+  | "last_7_days"
+  | "last_30_days"
+  | "this_month"
+  | "previous_month"
+  | "this_year"
+  | "all_time"
+  | "custom";
+
+export function getExportPresetRangeUtc(
+  preset: Exclude<ExportDatePreset, "custom" | "all_time">,
+  referenceDate: Date = new Date()
+): { startUtc: string; endUtc: string; startDateKey: string; endDateKey: string } {
+  const todayKey = getIstDateKey(referenceDate);
+
+  if (preset === "today") {
+    const r = getIstDayRangeUtc(todayKey);
+    return { ...r, startDateKey: todayKey, endDateKey: todayKey };
+  }
+  if (preset === "last_7_days") {
+    const startKey = shiftIstDateKey(todayKey, -6);
+    return {
+      startUtc: getIstDayRangeUtc(startKey).startUtc,
+      endUtc: getIstDayRangeUtc(todayKey).endUtc,
+      startDateKey: startKey,
+      endDateKey: todayKey,
+    };
+  }
+  if (preset === "last_30_days") {
+    const startKey = shiftIstDateKey(todayKey, -29);
+    return {
+      startUtc: getIstDayRangeUtc(startKey).startUtc,
+      endUtc: getIstDayRangeUtc(todayKey).endUtc,
+      startDateKey: startKey,
+      endDateKey: todayKey,
+    };
+  }
+  if (preset === "this_month") {
+    const monthKey = getIstMonthKey(referenceDate);
+    const { startUtc, endUtc } = getIstMonthRangeUtc(monthKey);
+    return {
+      startUtc,
+      endUtc,
+      startDateKey: getIstDateKey(startUtc),
+      endDateKey: getIstDateKey(endUtc),
+    };
+  }
+  if (preset === "previous_month") {
+    const prevMonthKey = shiftMonthKey(getIstMonthKey(referenceDate), -1);
+    const { startUtc, endUtc } = getIstMonthRangeUtc(prevMonthKey);
+    return {
+      startUtc,
+      endUtc,
+      startDateKey: getIstDateKey(startUtc),
+      endDateKey: getIstDateKey(endUtc),
+    };
+  }
+
+  // this_year
+  const ist = toIstShiftedDate(referenceDate);
+  const year = ist.getUTCFullYear();
+  const startDateKey = `${year}-01-01`;
+  const endDateKey = `${year}-12-31`;
+  return {
+    startUtc: getIstDayRangeUtc(startDateKey).startUtc,
+    endUtc: getIstDayRangeUtc(endDateKey).endUtc,
+    startDateKey,
+    endDateKey,
+  };
+}

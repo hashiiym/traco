@@ -32,6 +32,7 @@ function emptySnapshot(): DatabaseSnapshot {
     savingsTargets: [],
     savingsGoals: [],
     goalAllocations: [],
+    wishlist: [],
   };
 }
 

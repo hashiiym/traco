@@ -53,3 +53,21 @@ export function normalizeMerchantKey(merchant: string): string {
     .replace(/\s+/g, " ")
     .trim();
 }
+
+/**
+ * Validates external URLs for wishlist product links and images.
+ * Allows only empty string or http/https URLs; rejects javascript:, data:, file:, etc.
+ */
+export function sanitizeExternalHttpUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      throw new Error("Unsupported URL scheme");
+    }
+    return parsed.toString();
+  } catch {
+    throw new Error("Product and image URLs must use http:// or https://");
+  }
+}
